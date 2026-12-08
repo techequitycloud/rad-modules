@@ -1,6 +1,6 @@
 # Google Cloud VMware Engine
 
-<img src="https://storage.googleapis.com/rad-public-2b65/modules/VMware_Engine.png" alt="Google Cloud VMware Engine" style={{maxWidth: "100%", borderRadius: "8px"}} />
+<img src="https://storage.googleapis.com/rad-public-2b65/rad-modules/modules/VMware_Engine.png" alt="Google Cloud VMware Engine" style={{maxWidth: "100%", borderRadius: "8px"}} />
 
 Google Cloud VMware Engine (GCVE) runs the complete VMware Software-Defined Data Center stack — vSphere, vSAN, NSX-T, and HCX — on dedicated, Google-managed bare-metal hardware. It is the enterprise-proven path for lifting and shifting existing VMware workloads to Google Cloud without refactoring: the same vCenter, NSX-T, and HCX tooling you use on-premises works unchanged, while the environment gains native access to Google Cloud services.
 

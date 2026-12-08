@@ -1,6 +1,6 @@
 # Azure AKS attached to a Google Cloud Fleet
 
-<img src="https://storage.googleapis.com/rad-public-2b65/modules/AKS_GKE.png" alt="Azure AKS attached to a Google Cloud Fleet" style={{maxWidth: "100%", borderRadius: "8px"}} />
+<img src="https://storage.googleapis.com/rad-public-2b65/rad-modules/modules/AKS_GKE.png" alt="Azure AKS attached to a Google Cloud Fleet" style={{maxWidth: "100%", borderRadius: "8px"}} />
 
 This module creates a Microsoft Azure Kubernetes Service (AKS) cluster and registers it with Google Cloud as a **GKE Attached Cluster** — a full member of a **GKE Fleet**. Once attached, the AKS cluster appears in the Google Cloud Console alongside any native GKE clusters in the project, and can be accessed, observed, and governed through the same Google Cloud tooling, IAM model, and observability stack used for GKE — without migrating or refactoring the workloads that run on it.
 
