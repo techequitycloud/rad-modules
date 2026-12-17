@@ -28,8 +28,8 @@ The nine modules in the repository today:
 Supporting directories:
 
 - `rad-launcher/` — `radlab.py` is a Python CLI that wraps OpenTofu/Terraform for interactive module deployment from a workstation or Cloud Shell.
-- `rad-ui/automation/` — Cloud Build YAML files (`cloudbuild_deployment_{create,destroy,purge,update}.yaml`) used by the RAD platform UI to run module deployments remotely, plus `check_step_arg_limits.py` (a linter enforcing Cloud Build's 10,000-character step-arg cap and its two-or-more-steps rule for named volumes, wired into `.github/workflows/cloudbuild-lint.yml`) and `scripts/` — step logic extracted out of the YAML to stay under that cap: `apply_infrastructure.sh`, `apply_infrastructure_update.sh`, `prepare_destroy.sh`, `handle_plan_cycle.sh`, `guard_concurrent_build.sh`, `rollout_timeout_policy.sh`, and their self-tests (`self_heal_address_match_test.sh`, `wait_for_sql_ready_test.sh`, `guard_concurrent_build_test.sh`, `rollout_timeout_policy_test.sh`).
-- `scripts/` — standalone helper shell scripts grouped by topic (`gcp-istio-security/`, `gcp-istio-traffic/`, `gcp-cr-mesh/`, `gcp-m2c-vm/`, `gcp-ge-cymbal/`, `gcp-ge-deploy/`, `gcp-cxas-scrapi/`). Each subdirectory contains a single `.sh` script and a `README.md`. The top level also holds the repo checks `check_conventions.py` (module conventions, run by `convention-check.yml`), `check_docs_published.py` (every module's guides reach docs.radmodules.dev, run by `docs-published.yml`) and `validate_all_modules.sh` (an offline sweep mirroring `terraform-ci.yml`). These are not called by any Terraform module; they are hand-run by engineers for lab exercises or operational tasks.
+- `rad-ui/automation/` — Cloud Build YAML files (`cloudbuild_deployment_{create,destroy,purge,update}.yaml`) used by the RAD platform UI, `check_step_arg_limits.py` (step-arg cap, volume reuse and tfvars-dump linter), and `scripts/` — step logic extracted out of the YAML plus a `*_test.sh` self-test for most helpers. `ls rad-ui/automation/scripts/` is the current list; CLAUDE.md § Deployment Pipelines explains them.
+- `scripts/` — standalone helper shell scripts grouped by topic (`gcp-istio-security/`, `gcp-istio-traffic/`, `gcp-cr-mesh/`, `gcp-m2c-vm/`, `gcp-ge-cymbal/`, `gcp-ge-deploy/`, `gcp-cxas-scrapi/`). Each subdirectory contains a single `.sh` script and a `README.md`. The top level also holds the repo checks `check_conventions.py` (module conventions, run by `convention-check.yml`), `check_docs_published.py` (every module's guides reach docs.radmodules.dev, run by `docs-published.yml`) and `ci-local.sh` (runs every workflow's checks locally; `validate_all_modules.sh` is the older sweep it supersedes). These are not called by any Terraform module; they are hand-run by engineers for lab exercises or operational tasks.
 - `docs/labs/` — centralized lab guides for all modules (e.g. `docs/labs/Istio_GKE.md`). This is the canonical location for all step-by-step lab guides; there are no `LAB_GUIDE.md` files inside module directories.
 - `docs/modules/` — reference documentation for GKE-based modules.
 - `docs/` contains only `labs/` and `modules/` — there are no `docs/capabilities/` or `docs/practices/` directories.
@@ -77,7 +77,7 @@ Other modules introduce their own domain-specific files alongside this skeleton:
 |---|---|
 | `Bank_GKE` | `asm.tf` (Cloud Service Mesh via GKE Hub), `deploy.tf` (downloads Bank of Anthos tarball and applies manifests), `hub.tf` (fleet membership), `glb.tf` (global load balancer IP), `monitoring.tf` (SLOs). Its `templates/*.yaml.tpl` are present but unreferenced — see the note above |
 | `MC_Bank_GKE` | `asm.tf`, `deploy.tf`, `hub.tf`, `glb.tf`, `mcs.tf` (MCI/MCS destroy cleanup), `manifests.tf` (renders templates → `manifests/`), `manifests/`; `deploy.tf` uses `for_each` over all clusters — ConfigMaps and Services are applied to every cluster, while DB StatefulSets (`accounts-db.yaml`, `ledger-db.yaml`) are applied to `cluster1` (primary) only; non-primary clusters connect to the databases via MCS |
-| `AKS_GKE` | `provider.tf` (direct provider config, no impersonation wrapper), no `versions.tf`, no `network.tf` (Azure VNet is created inline in `main.tf`), nested `modules/attached-install-manifest/` and `modules/attached-install-mesh/` (Helm-based installers) |
+| `AKS_GKE` | `provider.tf` (direct provider config, no impersonation wrapper), no `versions.tf`, no `network.tf` (the module creates no Azure VNet; AKS uses its managed default networking), nested `modules/attached-install-manifest/` and `modules/attached-install-mesh/` (Helm-based installers) |
 | `EKS_GKE` | `provider.tf`, `vpc.tf` (AWS VPC), `iam.tf` (AWS IAM roles for EKS), same nested `modules/` as AKS_GKE |
 | `VMware_Engine` | `private_cloud.tf` (GCVE private cloud), `network_peering.tf` (VPC ↔ VMware Engine Network peering), `network_policy.tf` (internet/external IP access), `firewall.tf` (VPC firewall rules), `jump_host.tf` (Windows Server 2022 VM), `vcenter_credentials.tf` (reset and retrieve vCenter solution user credentials via `null_resource`), `vmware_network.tf` (VMware Engine Network), `vpc.tf` (peer VPC), `cleanup.tf` (best-effort destroy cleanup) |
 
@@ -123,20 +123,17 @@ Two patterns exist:
 **Impersonation pattern (`provider-auth.tf`)** — used by `Istio_GKE`, `Bank_GKE`, `MC_Bank_GKE`, `VMware_Engine`, `Container_Migration`, `Migration_Center`, `Gemini_Enterprise`:
 
 ```hcl
-provider "google" { alias = "impersonated" ... }
-
-data "google_service_account_access_token" "default" {
-  count                  = length(var.resource_creator_identity) != 0 ? 1 : 0
-  provider               = google.impersonated
-  target_service_account = var.resource_creator_identity
-  lifetime               = "3600s"
+# provider-auth.tf — identical in all seven modules
+provider "google" {
+  impersonate_service_account = length(var.resource_creator_identity) != 0 ? var.resource_creator_identity : null
 }
 
-provider "google"      { access_token = ... }
-provider "google-beta" { access_token = ... }
+provider "google-beta" {
+  impersonate_service_account = length(var.resource_creator_identity) != 0 ? var.resource_creator_identity : null
+}
 ```
 
-When `resource_creator_identity` is set, the module provisions resources as that service account instead of the caller's ADC.
+When `resource_creator_identity` is set, the providers impersonate that service account; when it is empty they use the caller's ADC. No module mints its own token with `google_service_account_access_token`.
 
 **Direct pattern (`provider.tf`)** — used by `AKS_GKE`, `EKS_GKE`. These modules configure `azurerm`/`aws`/`helm` providers directly and do not impersonate for GCP calls.
 
@@ -149,7 +146,7 @@ Pins required providers and `required_version`. The set of pinned providers diff
 | `Istio_GKE` | `google` (>= 5.0), `google-beta` (>= 5.0), `kubernetes` (>= 2.23) | `>= 1.3` |
 | `Bank_GKE` | `google` (>= 5.0), `kubernetes` (>= 2.23), `kubectl` (gavinbunney/kubectl >= 1.14), `time` (>= 0.9), `http` (>= 3.0) | `>= 1.3` |
 | `MC_Bank_GKE` | `google` (>= 5.0), `google-beta` (>= 5.0), `kubernetes` (>= 2.23) | `>= 1.3` |
-| `VMware_Engine` | `google` (>= 5.0, < 8.3), `random` (>= 3.0), `null` (>= 3.0), `external` (>= 2.0) | `>= 1.3` |
+| `VMware_Engine` | `google` (>= 5.39, < 8.3), `random` (>= 3.0), `null` (>= 3.0), `external` (>= 2.0) | `>= 1.3` |
 | `Container_Migration` | `google` (>= 5.0, < 8.3), `random` (>= 3.0), `null` (>= 3.0) | `>= 1.3` |
 | `Migration_Center` | `google` (>= 5.0, < 8.3), `aws` (>= 5.0, < 6.65), `random` (>= 3.0), `null` (>= 3.0), `tls` (>= 4.0) | `>= 1.3` |
 | `Gemini_Enterprise` | `google` (>= 7.19, < 8.3), `google-beta` (>= 7.19, < 8.3), `random` (>= 3.0, < 4.0), `null` (>= 3.0, < 4.0) | `>= 1.3` |
@@ -158,7 +155,7 @@ Pins required providers and `required_version`. The set of pinned providers diff
 
 Providers that are used but not explicitly pinned (e.g. `random`, `null`) are downloaded at the version OpenTofu/Terraform selects automatically. `Istio_GKE`, `MC_Bank_GKE`, `Bank_GKE`, `VMware_Engine`, `Container_Migration`, and `Migration_Center` configure a `google-beta` provider block in `provider-auth.tf`, but none currently assign resources to it explicitly. `Gemini_Enterprise` is the exception: it pins `google-beta` and uses it for `google_project_service_identity.discoveryengine`. `Istio_GKE` and `MC_Bank_GKE` explicitly pin `google-beta` in `versions.tf` (alongside `google`) even though no resources use it.
 
-**An unbounded lower-bound constraint (`>= X.Y.Z` with no upper bound) is not equivalent to "pinned" — it's a live risk, not a hypothetical one.** `.terraform.lock.hcl` is gitignored repo-wide (`*.lock.hcl` in the root `.gitignore`), so every `tofu init` — CI, the Cloud Build pipelines, and any manual run — re-resolves providers fresh from the constraint string alone. `AKS_GKE`'s `azurerm` was `">=3.17.0"` until this was found to have resolved 5.0.1 on a routine re-init: azurerm 5.0 made `node_provisioning_profile` a required block on `azurerm_kubernetes_cluster`, so `tofu validate`/`plan` failed before ever reaching Azure. Fixed by pinning `"~> 4.0"` (now shown in the table above). The identical unbounded shape is still live in `EKS_GKE`'s `aws = ">=4.5.0"` and in `google = ">=5.0.0"` across every module in this table — currently resolving 7.43.0, two majors past when most of these modules were written. When adding or reviewing a `required_providers` block, use `~>` (or an explicit `< N.0.0`) rather than a bare `>=`, and match it to the major version the module's resource blocks were actually written against — not to "whatever's current" at pin time.
+**An unbounded lower-bound constraint (`>= X.Y.Z` with no upper bound) is a live risk.** `.terraform.lock.hcl` is gitignored repo-wide, so every `tofu init` (CI, the Cloud Build pipelines, any manual run) re-resolves providers from the constraint string alone. `AKS_GKE`'s `azurerm = ">=3.17.0"` resolved 5.0.1, where `node_provisioning_profile` became a required block, and failed `validate`; pinning `"~> 4.0"` fixed it. Still unbounded, per the table above: `google` in `Istio_GKE`, `Bank_GKE`, `MC_Bank_GKE`, `AKS_GKE` and `EKS_GKE`, `google-beta` in `Istio_GKE` and `MC_Bank_GKE`, and `aws` in `EKS_GKE`. The other four modules are bounded `< 8.3` by dependabot, which tracks the latest release, not a tested one. When adding or reviewing a `required_providers` block, use `~>` (or an explicit `< N.0.0`) matched to the major version the module was written against. Re-read `versions.tf`/`provider.tf` before quoting a constraint; this table can drift.
 
 ### 3.4 `variables.tf` — UIMeta Annotations
 
@@ -237,7 +234,7 @@ Standard outputs present in every GKE-based module (compare `modules/Istio_GKE/o
 - `deployment_id` — echoes the suffix (provided or generated) used in resource names.
 - `project_id` — the GCP project where resources were deployed.
 - `cluster_credentials_cmd` — a ready-to-paste `gcloud container clusters get-credentials ...` command for operators.
-- `external_ip` — read from a file written by a post-provisioning `null_resource` (e.g. Istio Ingress Gateway IP); falls back to `"IP not available"` via `fileexists()`.
+- `external_ip` (`Istio_GKE`) — reads `scripts/app/external_ip.txt` with a `fileexists()` fallback to `"IP not available"`. Nothing writes that file, so it always returns the fallback; don't copy it as a working pattern.
 
 `VMware_Engine` exposes VMware-specific outputs instead of cluster credentials:
 
@@ -254,8 +251,10 @@ Attached-cluster modules (`AKS_GKE`, `EKS_GKE`) expose only `deployment_id` and 
 
 Anything that cannot be expressed as a Terraform resource — installing Istio via `istioctl`, applying Bank of Anthos manifests, waiting for a LoadBalancer IP — is wrapped in `null_resource` with `local-exec` provisioners. Conventions observed in `istiosidecar.tf:17-293`:
 
+**Hard rule (#1106): never interpolate `${var.*}` into a `command`.** Every value reaches the script through the provisioner's `environment` map and is used as a quoted shell variable; destroy provisioners fill `environment` from `self.triggers.*`. Every user-settable variable that reaches a script needs an anchored `validation` and a `tofu test` run rejecting shell metacharacters. See `.agent/skills/module-conventions/SKILL.md`, "Post-Provisioning Scripts", for the full pattern.
+
 1. **Triggers** capture every variable needed by the `destroy` provisioner (e.g. `cluster_name`, `region`, `project_id`, `resource_creator_identity`), because `self.triggers.*` is the only input available at destroy time.
-2. **Create provisioner**: `set -eo pipefail`, install missing CLIs (`kubectl`, `istioctl`) into `$HOME/.local/bin`, run `gcloud container clusters get-credentials ... --impersonate-service-account=...`, then perform the actual install.
+2. **Create provisioner**: `set -eo pipefail`, install missing CLIs (`kubectl`, `istioctl`) into `$HOME/.local/bin`, run `gcloud container clusters get-credentials "$GKE_CLUSTER" ...` (adding `--impersonate-service-account` only when `RESOURCE_CREATOR_IDENTITY` is set), then perform the actual install.
 3. **Destroy provisioner**: `set +e` to make cleanup best-effort — failures during destroy should never block Terraform from removing infrastructure. Uses `--ignore-not-found` on kubectl calls and `|| echo "Warning: ..."` on each step.
 4. **Explicit `depends_on`** against the cluster and node pool, so Terraform does not attempt the install until Kubernetes is actually ready.
 5. **Waiting on a GCP-managed async feature must poll the actual status field, not object existence.** GKE Hub/Fleet features (Cloud Service Mesh, MCI, ACM) create their `membershipStates` entry in `PROVISIONING` state within seconds of a spec update — long before the managed control plane is actually live. A wait loop that treats entry existence as "ready" (e.g. `grep -c` on the raw `membershipStates` describe output) returns success prematurely, and a downstream `null_resource` that deploys workloads immediately after will create pods with no sidecar injected, since the injector webhook isn't there yet and Deployments don't retroactively pick one up. Poll `membershipStates['<membership-path>'].servicemesh.controlPlaneManagement.state` until it equals `ACTIVE` instead — see `Bank_GKE/asm.tf`'s `wait_for_service_mesh` for the canonical pattern, and size the timeout well above the ~20-25 minutes first-time control-plane provisioning can take in a fresh project.
@@ -283,7 +282,7 @@ There is no scaffolding script. Create a new module by copying the layout from t
 3. Edit `variables.tf` — update `module_description`, `module_documentation`, `module_services`, `module_dependency`, any feature flags, and default values. Keep the UIMeta annotations; renumber `order` values if you add new variables in an existing group.
 4. Replace the provisioning logic in the domain-specific `.tf` files. If you need post-provisioning steps, follow the `null_resource` pattern in `istiosidecar.tf`.
 5. Update `outputs.tf` — always expose `deployment_id`, `project_id`, and (for GKE modules) `cluster_credentials_cmd`.
-6. Write `README.md` inside the module directory, the technical walkthrough as `docs/modules/<Module_Name>.md`, and the step-by-step lab guide as `docs/labs/<Module_Name>.md`. Set the `module_documentation` variable default in `variables.tf` to the published docs URL `https://docs.radmodules.dev/docs/modules/<Module_Name>` (the convention in 5 of 9 modules; `Container_Migration`, `Gemini_Enterprise`, `Migration_Center` and `VMware_Engine` instead link the GitHub URL of their `docs/labs/` guide). Both guides are published to docs.radmodules.dev from the separate `rad.github.io` repository, so add them there too: `scripts/check_docs_published.py` (run by `docs-published.yml` on every push to `main` and weekly) fails when either page is missing from the live site or carries YAML front matter.
+6. Write `README.md` inside the module directory, the technical walkthrough as `docs/modules/<Module_Name>.md`, and the step-by-step lab guide as `docs/labs/<Module_Name>.md`. Set the `module_documentation` variable default in `variables.tf` to the published docs URL `https://docs.radmodules.dev/docs/modules/<Module_Name>` (the convention in 5 of 9 modules; `Container_Migration`, `Gemini_Enterprise`, `Migration_Center` and `VMware_Engine` instead link the GitHub URL of their `docs/labs/` guide). Both guides are published to docs.radmodules.dev from the separate `rad.github.io` repository, so add them there too. `scripts/check_docs_published.py` fails when either page is missing from the live site or carries YAML front matter; run it with `bash scripts/ci-local.sh --only docs-published` (the `docs-published.yml` workflow is manual-only, like every workflow here).
 7. Validate:
 
    ```bash
@@ -296,11 +295,11 @@ There is no scaffolding script. Create a new module by copying the layout from t
 
 ## 6. Conventions and Invariants
 
-- **File naming**: `snake_case` for `.tf` files. Module directories use `PascalCase` / `SCREAMING_SNAKE_CASE` (e.g. `Istio_GKE`, `MC_Bank_GKE`).
+- **File naming**: `snake_case` for `.tf` files. Module directories are `PascalCase_WithUnderscores` (e.g. `Istio_GKE`, `MC_Bank_GKE`, `Container_Migration`).
 - **Copyright headers**: Every `.tf` file begins with the Apache 2.0 license header.
 - **API enablement — never disable on destroy**: Always set `disable_dependent_services = false` and `disable_on_destroy = false` on every `google_project_service` resource (see canonical pattern in §3.1). This is a hard invariant: the platform deploys multiple independent modules into a single GCP project, so destroying one module must not disable APIs that other modules, workloads, or platform components depend on. `disable_on_destroy = false` makes `tofu destroy` remove the Terraform resource record while leaving the API enabled in GCP — this is the correct and sufficient protection. Do **not** add `lifecycle { prevent_destroy = true }` to these resources: it blocks the platform's destroy pipeline with a fatal "Instance cannot be destroyed" error. The `enable_services` toggle variable belongs in **group 0, order 109** (see §3.4) — it is a platform-level control and must not be placed in any other group. When auditing inherited code, search for `disable_on_destroy = true` or any `google_project_service` block missing the flags and correct it before the first destroy is run.
 - **Destroy safety**: Any `null_resource` with a meaningful create-time effect **must** have a matching `when = destroy` provisioner that cleans up, and that provisioner must tolerate missing resources (`--ignore-not-found`, `|| true`, etc.).
-- **Impersonation**: Only fetch an impersonation access token when `length(var.resource_creator_identity) != 0`; otherwise let the provider use ADC.
+- **Impersonation**: set `impersonate_service_account` only when `length(var.resource_creator_identity) != 0` (the ternary in §3.2); otherwise the provider uses ADC.
 - **No secrets in variables**: Credentials like `client_secret`, `aws_secret_key` are module inputs but must never be given default values. The caller is responsible for sourcing them from a secret store.
 - **No `prevent_destroy` in the modules today**: the only `lifecycle { prevent_destroy = … }` block anywhere under `modules/` is on `VMware_Engine`'s `google_project_iam_member.vmmigration_sa_user`, and it is set to `false` (`modules/VMware_Engine/main.tf:68`) so a full `tofu destroy` is never blocked. If you ever need an IAM binding to outlive a destroy, flipping that flag is the mechanism — but confirm the platform destroy pipeline can still complete first.
 - **`project_id` variable name**: All modules use `project_id` (not `existing_project_id` or any other alias) for the GCP project input.
@@ -347,22 +346,15 @@ The platform invokes Cloud Build with the YAML files in `rad-ui/automation/`:
 - `cloudbuild_deployment_destroy.yaml` — `tofu destroy`; **timeout: 3600s**
 - `cloudbuild_deployment_purge.yaml` — no `tofu` run: reports the deployment folder's size and file count, **retains** the Terraform state and deployment files, and writes a purge audit record (actual GCS deletion happens later, in `rad-automation`'s `deployment_cleanup`, after a soft-delete grace period — see CLAUDE.md § Deployment Pipelines); **timeout: 600s**
 
-**Provider caching**: The create, update, and destroy pipelines cache the downloaded Terraform provider binaries in GCS between builds. Before each `tofu init` the pipeline restores the cache from `gs://${_DEPLOYMENT_BUCKET_ID}/terraform-provider-cache/${_MODULE_NAME}/providers.tar.gz` into `/workspace/.terraform-plugin-cache/` (via `TF_PLUGIN_CACHE_DIR`) and saves it back after a successful init. A missing cache is non-fatal; providers are downloaded fresh on the first run for a given module.
+**No provider cache**: #1093 removed the GCS provider cache; every `tofu init` downloads providers.
+
+**Preflight and retry** (create/update): `scripts/preflight_target_project.sh` checks the target project, billing and `serviceusage.services.enable` before the plan and prints `RAD_PREFLIGHT_*` lines the webapp matches on; an apply is retried once only when every error matches `scripts/apply_retry_policy.sh`. Details and the rules for changing either are in CLAUDE.md § Deployment Pipelines.
 
 **Kubernetes rollout timeout handling**: When `tofu apply` exits non-zero because a `kubectl rollout status` wait timed out (matched by patterns like `timed out waiting for the condition`, `Deployment.*timed out`, `StatefulSet.*timed out`), both the create and update pipelines treat this as a **partial success** rather than a failure. The infrastructure and Kubernetes objects are fully provisioned; pods continue their own health checks independently. This prevents spurious deployment failures caused by slow image pulls or node scheduling delays. For the main infrastructure apply (`apply_infrastructure.sh` / `apply_infrastructure_update.sh`) the tolerance is narrow: `rollout_timeout_policy.sh` accepts the failure **only** when the apply printed at least one `Error:` block and **every** block is a workload rollout timeout — any other error, or no error block at all (OOM, a killed process), still fails the build — and a tolerated timeout is recorded as the `rolloutTimeoutTolerated` build-step output so a "pods still starting" SUCCESS is distinguishable afterwards. The separate Kubernetes apply phase still inlined in the create and update YAML uses the older broad pattern match over its own output.
 
 **The heavy step logic no longer lives in the YAML.** Cloud Build rejects an entire build config — before it runs, with no step output to read — when any single step arg exceeds 10,000 characters. The heaviest steps have been extracted to `rad-ui/automation/scripts/` and are staged onto a shared `pipeline-scripts` volume, then sourced from `/pipeline/`:
 
-| Script | Used by | What it holds |
-|---|---|---|
-| `apply_infrastructure.sh` | create | the apply loop and `self_heal_orphaned_creates()` |
-| `apply_infrastructure_update.sh` | update | the same, for in-place updates |
-| `prepare_destroy.sh` | destroy | state-contents inspection and the "nothing to destroy" decision |
-| `handle_plan_cycle.sh` | update | dependency-cycle diagnosis and two-phase (`plan -destroy` first) recovery |
-| `guard_concurrent_build.sh` | create, update, destroy, purge | refuses to run while an older build for the same deployment is still running (fails closed), and only then clears a leftover state lock |
-| `rollout_timeout_policy.sh` | sourced by both apply scripts | decides when a failed apply may be reported as a rollout-timeout partial success |
-
-`self_heal_address_match_test.sh`, `wait_for_sql_ready_test.sh`, `guard_concurrent_build_test.sh` and `rollout_timeout_policy_test.sh` are self-tests for the trickier helpers and are not part of any pipeline. `check_step_arg_limits.py` enforces the 10,000-character cap (and flags any step above 9,000 as `TIGHT`), Cloud Build's rule that a named `volumes:` entry must be referenced by two or more steps, and a third, unrelated rule: no step may print the *contents* of `terraform.tfvars.json` (`cat …tfvars`, `jq '.' …tfvars`), because that file carries the real value of every sensitive variable and the build log is readable by the deployment's owner — printing key names with `jq keys` is fine. `.github/workflows/cloudbuild-lint.yml` runs it (manual-only since 2026-10-13), and so does `bash scripts/ci-local.sh --only cloudbuild-args` locally. Run it after editing any pipeline YAML. The operational detail behind each of these — self-heal scope, the concurrent-build guard, `DESTROY_MAX_ATTEMPTS` — is in CLAUDE.md § Deployment Pipelines.
+`ls rad-ui/automation/scripts/` is the current list (apply, prepare-destroy, plan-cycle, concurrent-build guard, preflight, retry and rollout-timeout policies, state redaction), each with a `*_test.sh` where one exists. Run `bash scripts/ci-local.sh --only cloudbuild-args --only pipeline-scripts` after editing any of them or any pipeline YAML. `check_step_arg_limits.py` enforces the 10,000-character cap (warning above 9,000), Cloud Build's rule that a named `volumes:` entry is referenced by two or more steps, and a ban on printing the contents of `terraform.tfvars.json` (`jq keys` is fine). The operational detail (self-heal scope, the concurrent-build guard, `DESTROY_MAX_ATTEMPTS`, secret handling) is in CLAUDE.md § Deployment Pipelines.
 
 These pipelines are invoked by the platform, not by module developers directly.
 
@@ -370,7 +362,7 @@ These pipelines are invoked by the platform, not by module developers directly.
 
 ### Cluster credentials fail in a `null_resource`
 
-The `local-exec` runs on the machine executing `tofu apply`, not in GCP. Check that `gcloud` and `kubectl` are installed and that either ADC or `--impersonate-service-account=${var.resource_creator_identity}` can reach the cluster. The installer blocks in `istiosidecar.tf:42-58` show how to install `kubectl` on demand when missing.
+The `local-exec` runs on the machine executing `tofu apply`, not in GCP. Check that `gcloud` and `kubectl` are installed and that either ADC or the impersonated identity can reach the cluster. The identity reaches the script as `RESOURCE_CREATOR_IDENTITY` through the provisioner's `environment` map (from `self.triggers` at destroy), never as `${var.resource_creator_identity}` in the script text (§3.6). The installer blocks in `istiosidecar.tf:42-58` show how to install `kubectl` on demand when missing.
 
 ### `istioctl install` fails with HPA naming conflicts
 
@@ -384,7 +376,7 @@ A `null_resource` destroy provisioner is failing hard. Every destroy provisioner
 
 **Symptom**: After a `tofu destroy`, other deployments in the same project start failing with errors like `API [container.googleapis.com] not enabled on project`, `googleapi: Error 403: ... is disabled`, or similar.
 
-**Root cause**: A `google_project_service` resource had `disable_on_destroy = true` (or the flag was omitted, which defaults to `true` in older provider versions), and/or was missing `lifecycle { prevent_destroy = true }`. When the resource was destroyed, Terraform issued an API disable call that affected the whole project.
+**Root cause**: A `google_project_service` resource had `disable_on_destroy = true` (or the flag was omitted; it defaults to `true`). When the resource was destroyed, Terraform issued an API disable call that affected the whole project.
 
 **Fix on the destroyed module**: Open `main.tf` and confirm the resource matches the canonical pattern from §3.1 — both protections must be present, and there must be **no** `lifecycle` block (see §3.1: `prevent_destroy = true` here breaks the platform destroy pipeline):
 
@@ -412,7 +404,7 @@ Every block must show both `disable_dependent_services = false` and `disable_on_
 
 ### API `prevent_destroy` blocks `tofu destroy`
 
-This is expected and intentional. `google_project_service` resources with `lifecycle { prevent_destroy = true }` cause `tofu destroy` to exit with an error rather than disable project APIs. To fully decommission a module and remove its API records from state, first remove the `lifecycle` block (or run `terraform state rm 'google_project_service.enabled_services["<api>"]'`) then re-run `tofu destroy`. Do not skip this — APIs disabled mid-destroy can break other running modules in the same project.
+A `lifecycle { prevent_destroy = true }` on a `google_project_service` is a defect, not a safeguard (§3.1, §6): it fails the platform destroy pipeline with "Instance cannot be destroyed". Remove the `lifecycle` block; `disable_on_destroy = false` already keeps the API enabled when the resource record is destroyed. Then re-run `tofu destroy`.
 
 ### Attached cluster never appears in the GCP Console
 
@@ -477,9 +469,8 @@ output "project_id"             { value = local.project.project_id }
 output "cluster_credentials_cmd" {
   value = "gcloud container clusters get-credentials ${var.gke_cluster} --region ${var.region} --project ${local.project.project_id}"
 }
-output "external_ip" {
-  value = fileexists("${path.module}/scripts/app/external_ip.txt") ? file("${path.module}/scripts/app/external_ip.txt") : "IP not available"
-}
+# Istio_GKE also has an external_ip output that reads scripts/app/external_ip.txt; nothing
+# writes that file, so it always returns "IP not available". Don't copy it.
 ```
 
 ### CSM revision label ↔ GKE release channel (Bank_GKE, MC_Bank_GKE)

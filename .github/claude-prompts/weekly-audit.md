@@ -23,13 +23,15 @@ row, matching defaults) and its Outputs table against outputs.tf. Report missing
 rows.
 
 CHECK 4 — LAB GUIDE LINKS
-For each module, confirm module_documentation in variables.tf points to the GitHub URL of
-docs/labs/<Module>.md, that docs/labs/<Module>.md exists, and that NO LAB_GUIDE.md exists
+For each module, confirm module_documentation in variables.tf points to
+https://docs.radmodules.dev/docs/modules/<Module> or the GitHub URL of docs/labs/<Module>.md,
+that docs/labs/<Module>.md exists, and that NO LAB_GUIDE.md exists
 inside the module directory.
 
 CHECK 5 — REFERENCES
 Verify every scripts/<name>, rad-launcher/<name>, and workflow path referenced in CLAUDE.md,
-AGENTS.md, README.md, and SKILLS.md actually exists.
+SKILLS.md, docs/dev/*.md, .agent/skills/*/SKILL.md and .claude/commands/*.md actually exists.
+AGENTS.md is a pointer to CLAUDE.md and must hold no module facts.
 
 If all checks pass with no discrepancies, respond with exactly:
   CLEAN

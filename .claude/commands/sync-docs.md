@@ -1,6 +1,7 @@
 Find and fix all documentation drift between the rad-modules codebase and its docs
-(CLAUDE.md, README.md, SKILLS.md, AGENTS.md, per-module README.md/`<Module>.md`, and
-`docs/labs/<Module>.md`).
+(CLAUDE.md, SKILLS.md, `.agent/skills/*`, `docs/dev/*`, per-module README.md,
+`docs/modules/<Module>.md` and `docs/labs/<Module>.md`). AGENTS.md is only a pointer to
+CLAUDE.md; it should hold no module facts — if it does, move them and leave the pointer.
 
 Run every check below and apply fixes directly.
 
@@ -13,7 +14,7 @@ PascalCase_WithUnderscores name). Compare against:
   a) The "Module Families" table in CLAUDE.md.
   b) (Nothing in README.md — it is the upstream OpenTofu project README and carries no module
      list. Do not add one.)
-  c) Any module enumeration in SKILLS.md and AGENTS.md.
+  c) Any module enumeration in SKILLS.md and `.agent/skills/*/SKILL.md`.
 Add missing modules; remove entries whose directory no longer exists. Keep the
 "what it deploys" one-liners accurate.
 
@@ -57,7 +58,7 @@ repository-context/SKILL.md.
 
 **CHECK 5 — SCRIPT & PATH REFERENCES**
 
-Scan CLAUDE.md, AGENTS.md, README.md, and SKILLS.md for references to `scripts/<name>`,
+Scan CLAUDE.md, SKILLS.md, `docs/dev/*.md`, `.agent/skills/*/SKILL.md` and `.claude/commands/*.md` for references to `scripts/<name>`,
 `rad-launcher/<name>`, and workflow files. Verify each path exists; fix broken references.
 
 ---
