@@ -120,6 +120,17 @@ run --best-effort
 check "destroy proceeds with the blank when the secret is gone" "0|" "$RC|$(tf .github_token)"
 check "  ...and says so loudly" "yes" "$(printf '%s' "$OUT" | grep -q RAD_SENSITIVE_REFS_MISSING && echo yes || echo no)"
 
+# Decision 2026-12-17: the webapp keeps the secrets until a destroy SUCCEEDS.
+# A destroy that failed (for any reason) is retried from the same bucket
+# files; the retry must get the REAL value, not a blank.
+setup '{"github_token":""}' "$(ref "$OWN")"
+run --best-effort
+first="$RC|$(tf .github_token)"
+setup '{"github_token":""}' "$(ref "$OWN")"   # the retry: a fresh workspace, same files
+run --best-effort
+check "a destroy RETRY after a failed destroy resolves the real value again" "0|$VALUE|0|$VALUE" "$first|$RC|$(tf .github_token)"
+check "  ...with no missing-secret warning" "no" "$(printf '%s' "$OUT" | grep -q RAD_SENSITIVE_REFS_MISSING && echo yes || echo no)"
+
 setup '{"github_token":""}' "$(ref "$OWN")"
 : > "$TMP_DIR/stub/secrets/$OWN"
 run
