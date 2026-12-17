@@ -100,6 +100,7 @@ The Cloud Build pipelines `rad-ui/automation/cloudbuild_deployment_{create,updat
   - Destroy uploads only `redact_state_json.sh` output.
   - Every archive `tar` excludes `terraform.tfvars.json`, `.terraform`, `tfplan*` and `*.tfplan`.
   - Never `TF_LOG=debug`.
+- Sensitive module variables arrive blank in the bucket's tfvars, with their secrets named in `files/sensitive-refs.json`. `scripts/resolve_sensitive_refs.sh` fills them into the LOCAL tfvars before `plan` (fails closed; `--best-effort` in destroy). Never upload that local copy. Detail: `docs/dev/pipelines.md`.
 - `scripts/guard_concurrent_build.sh` runs first in all four pipelines. It fails closed, the oldest build wins, and it alone clears a leftover state lock.
 - The target-project preflight (`preflight_target_project.sh`) prints `RAD_PREFLIGHT_*` codes that the webapp matches. Renaming a code needs the matching webapp change.
 - An apply is retried once, only when every error matches `apply_retry_policy.sh`. Add a signature with a test case, never a broader regex.

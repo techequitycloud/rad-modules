@@ -263,6 +263,13 @@ steps:
     # Fails open on anything it cannot read -- see the script's header.
     bash /pipeline/preflight_target_project.sh || exit 1
 
+    # Sensitive variables arrive BY REFERENCE (blank in the tfvars, named in
+    # files/sensitive-refs.json): read them into this LOCAL tfvars only.
+    # Fails closed. No refs file = an older deployment: nothing to do.
+    PROJECT_ID="${PROJECT_ID}" DEPLOYMENT_ID="${_DEPLOYMENT_ID}" \
+    FILES_PATH="gs://${_DEPLOYMENT_BUCKET_ID}/deployments/${_MODULE_NAME}/${_DEPLOYMENT_ID}/files" \
+        bash /pipeline/resolve_sensitive_refs.sh || exit 1
+
     log "📋 Generating execution plan..."
 
     # Generate plan with detailed exit code.

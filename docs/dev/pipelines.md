@@ -58,6 +58,8 @@ one step broke every destroy in production (7 failed deployments) until fixed.
 
 **`check_step_arg_limits.py` also fails a step that prints the contents of `terraform.tfvars.json`** (`cat …tfvars`, `jq '.' …tfvars`): it holds every sensitive variable in plaintext and the build log is readable by the deployment's owner. Printing key names (`jq keys`) is fine.
 
+**Sensitive module variables arrive by reference.** rad-automation's `deployment_create` writes each sensitive variable the platform holds in Secret Manager BLANK to `files/terraform.tfvars.json` and names its secret in `files/sensitive-refs.json` (`{"<name>": "projects/<p>/secrets/deployment-var-<id>-<name>/versions/latest"}`). `scripts/resolve_sensitive_refs.sh` reads each one into the build's LOCAL tfvars before `tofu plan` (create and update fail closed; destroy runs it from `prepare_destroy.sh` with `--best-effort`, because the webapp deletes the secrets when it queues a teardown). It accepts only the building deployment's own secret, fills only a blank, and prints names only. No refs file means an older deployment, and nothing happens. The build SA's access is the conditional `deployment-var-` binding in rad-automation `iam_permissions.tf`. So the local tfvars holds real values, which is one more reason for the rule below.
+
 **Never put state JSON, tfvars or plan files in a log, an upload or an archive** (#1098, #1106). Destroy uploads only a value-free inventory made by `scripts/redact_state_json.sh` (nothing is uploaded if redaction fails); every deployment archive `tar` excludes `terraform.tfvars.json`, `.terraform`, `tfplan*` and `*.tfplan`. Keep both when you touch these steps.
 
 **Other load-bearing pipeline details** (#1092, #1093, #1098):
