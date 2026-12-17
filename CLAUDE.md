@@ -30,9 +30,9 @@ Lint all modules from the repo root:
 # Format check (CI uses terraform, but tofu also works)
 terraform fmt -check -recursive modules/
 
-# tflint (run from within a module directory)
+# tflint (run from within a module directory; same flags as terraform-ci.yml and ci-local.sh)
 tflint --init --config ../../.tflint.hcl
-tflint --config ../../.tflint.hcl --format compact
+tflint --config ../../.tflint.hcl --format compact --minimum-failure-severity=error
 ```
 
 Run the interactive launcher:
@@ -88,8 +88,8 @@ modules/<Module_Name>/
 ├── network.tf           # VPC, subnets, Cloud Router + NAT
 ├── gke.tf               # GKE cluster, node pool, cluster SA, IAM
 ├── <feature>.tf         # e.g. istiosidecar.tf, istioambient.tf, asm.tf, deploy.tf, hub.tf
-├── manifests/           # Raw Kubernetes manifests
-├── templates/           # Kubernetes manifests rendered via templatefile()
+├── manifests/           # Kubernetes YAML (MC_Bank_GKE: rendered output, committed)
+├── templates/           # *.yaml.tpl — only MC_Bank_GKE renders them (manifests.tf); Istio_GKE's and Bank_GKE's are unreferenced
 ├── tests/               # *.tftest.hcl using mock providers
 └── README.md            # Short overview + inputs/outputs tables
 ```
@@ -98,16 +98,23 @@ Lab guides live at `docs/labs/<Module_Name>.md`, **not** inside the module direc
 
 ### Two Provider Auth Patterns
 
-**Impersonation (`provider-auth.tf`)** — used by `Istio_GKE`, `Bank_GKE`, `MC_Bank_GKE`, `VMware_Engine`, `Container_Migration`, `Migration_Center`, `Gemini_Enterprise`. Fetches a short-lived access token for `var.resource_creator_identity` (a service account) when that variable is non-empty; otherwise falls back to ADC.
+**Impersonation (`provider-auth.tf`)** — used by `Istio_GKE`, `Bank_GKE`, `MC_Bank_GKE`, `VMware_Engine`, `Container_Migration`, `Migration_Center`, `Gemini_Enterprise`. Every one sets the provider's own `impersonate_service_account = length(var.resource_creator_identity) != 0 ? var.resource_creator_identity : null` on `google` and `google-beta`, so it runs as that service account when the variable is non-empty and falls back to ADC otherwise. No module mints a token with `google_service_account_access_token`.
 
 **Direct (`provider.tf`)** — used by `AKS_GKE`, `EKS_GKE`. Configures `azurerm`/`aws`/`helm` providers directly. Azure credentials come from the `client_id`/`client_secret`/`azure_tenant_id`/`subscription_id` variables and AWS credentials from `aws_access_key`/`aws_secret_key` — `provider.tf` wires them straight into the provider blocks (`modules/AKS_GKE/provider.tf:43-49`, `modules/EKS_GKE/provider.tf:39-42`). They are `sensitive` and have no defaults; no `ARM_*`/`AWS_*` env var is read anywhere in either module — never give them defaults.
 
 ### Post-Provisioning via `null_resource`
 
-Anything that can't be expressed as a Terraform resource (installing Istio via `istioctl`, applying Bank of Anthos manifests, waiting for a LoadBalancer IP) uses `null_resource` + `local-exec`:
+Anything that can't be expressed as a Terraform resource (installing Istio via `istioctl`, applying Bank of Anthos manifests, waiting for a LoadBalancer IP) uses `null_resource` + `local-exec`.
 
-- **Triggers** must capture every variable the destroy provisioner needs (only `self.triggers.*` is available at destroy time).
-- **Create provisioner**: `set -eo pipefail`, installs missing CLIs into `$HOME/.local/bin`, runs `gcloud container clusters get-credentials --impersonate-service-account=...`, then does the actual install.
+**HARD RULE: never interpolate `${var.*}` into a local-exec `command`** (#1106). These scripts run in Cloud Build as the platform identity, so an interpolated value is shell code: `istio_version = 1.30.3"; curl x | bash; echo "` used to execute. Instead:
+- Pass every value through the provisioner's `environment` map and use it in the script as a **quoted** shell variable (`"$GKE_CLUSTER"`, never bare `$GKE_CLUSTER` and never `${var.gke_cluster}`). An optional flag is `$${RESOURCE_CREATOR_IDENTITY:+"--impersonate-service-account=$RESOURCE_CREATOR_IDENTITY"}`.
+- At destroy time, `environment` takes its values from `self.triggers.*` (the only thing a destroy provisioner can read).
+- Every user-settable variable that reaches a script gets an **anchored** `validation` (`^...$`) and a `tofu test` run that proves shell metacharacters are rejected at plan (`expect_failures`). Model: `modules/Istio_GKE/istiosidecar.tf` and the `shell_metacharacters_rejected` run in `modules/Istio_GKE/tests/validate.tftest.hcl`.
+- Module-constant locals (for example `local.release_url`) still appear inline in `Bank_GKE`/`MC_Bank_GKE` `deploy.tf`. That is tolerated only because no input reaches them; anything derived from a variable goes through `environment`.
+
+The other rules:
+- **Triggers** must capture every value the destroy provisioner needs.
+- **Create provisioner**: `set -eo pipefail`, installs missing CLIs into `$HOME/.local/bin`, runs `gcloud container clusters get-credentials` (impersonating when `RESOURCE_CREATOR_IDENTITY` is set), then does the actual install.
 - **Destroy provisioner**: `set +e`, uses `--ignore-not-found` and `|| echo "Warning:..."` — must be best-effort so destroy never blocks on missing resources.
 
 ### Async GCP Feature Readiness — Check State, Not Existence
@@ -198,7 +205,7 @@ reflect a genuine sustained shortage. Two behaviors make it easy to misdiagnose:
 
 Every `variable` description ends with a `{{UIMeta group=N order=M }}` tag that drives the RAD platform UI. Groups are module-defined UI sections, not a fixed repo-wide numbering — group values 0 through 9 are in use across the 9 modules (e.g. 0=Provider/Metadata, 1=Main, 2=Network in most modules), but higher numbers (5, 7, 8, 9) are used by modules with extra sizing/jump-host/vCenter-credential sections (Bank_GKE, Container_Migration, Gemini_Enterprise, Migration_Center, VMware_Engine) beyond the canonical Istio_GKE module's 0-4 range. `enable_services` always lives in group 0 order 109.
 
-**`updatesafe` and `notradmanaged` gate the deploy form as of 2026-08-19 — both were cosmetic before, and the absence of `updatesafe` is the meaningful state.** An UNflagged variable raises a *"this update will destroy project resources"* confirmation when edited on an existing deployment, and is read-only when the admin setting **Enforce Update Safe** is on. The webapp's matcher had been looking for a token no module writes, so the flag had never been read and wrong ones accumulated unchallenged — `region` carried it in 422 modules across both catalogues. An over-generous flag is a **silent data-loss path**; a missing one merely warns, so **when in doubt leave it off** and check with `../rad-automation/scripts/check_updatesafe_flags.py`. Beyond "forces replacement", two traps: a variable in a resource's `count`/`for_each` CONDITION gates that resource's existence, and a comparison against a LITERAL (`== "custom"`) is a mode switch destroying on any change, while a comparison against EMPTINESS (`!= ""`, `length(...) > 0`) only destroys when cleared.
+**`updatesafe` and `notradmanaged` gate the deploy form as of 2026-08-19 — both were cosmetic before, and the absence of `updatesafe` is the meaningful state.** An UNflagged variable raises a *"this update will destroy project resources"* confirmation when edited on an existing deployment, and is read-only when the admin setting **Enforce Update Safe** is on. The webapp's matcher had been looking for a token no module writes, so the flag had never been read and wrong ones accumulated unchallenged — `region` carried it in most modules across both catalogues. An over-generous flag is a **silent data-loss path**; a missing one merely warns, so **when in doubt leave it off** and check with `../rad-automation/scripts/check_updatesafe_flags.py`. Beyond "forces replacement", two traps: a variable in a resource's `count`/`for_each` CONDITION gates that resource's existence, and a comparison against a LITERAL (`== "custom"`) is a mode switch destroying on any change, while a comparison against EMPTINESS (`!= ""`, `length(...) > 0`) only destroys when cleared.
 
 `notradmanaged` **removes** the variable from the form in a RAD-managed project and reverts it server-side — for settings reaching past the tenant's project into RAD's organisation (VPC Service Controls, Security Command Center, Workload Identity Federation). Its module default must be benign, since that is what the server reverts to. See `.agent/skills/module-conventions/SKILL.md`.
 
@@ -253,35 +260,29 @@ Confirmed against a Qwiklabs project; each one failed an apply before it was fix
 - All modules use `project_id` (not `existing_project_id`) and `region` (not `gcp_region`) for GCP inputs.
 - `MC_Bank_GKE` uses four static `kubernetes` provider aliases (`cluster1`–`cluster4`); provider configurations must be static in Terraform — they cannot be generated with `for_each`.
 - The `Istio_GKE` sidecar installer pipes a custom `IstioOperator` YAML into `istioctl install -y -f -` to set `hpaSpec.scaleTargetRef.name = istio-ingressgateway` — do not remove this block (it prevents known HPA naming conflicts).
-- `external_ip` output reads from a file written by post-provisioning `null_resource` and falls back to `"IP not available"` via `fileexists()`.
+- `Istio_GKE`'s `external_ip` output reads `scripts/app/external_ip.txt` and falls back to `"IP not available"` via `fileexists()` — but nothing writes that file, so it always returns the fallback. Don't copy the pattern as if it works.
 - State is never stored in the repo — the launcher and `rad-ui` pipelines store it in GCS.
-- **Provider version constraints must have an upper bound.** An unbounded `">=X.Y.Z"` lets a fresh `tofu init` silently resolve a new major version and break the module before it ever reaches the cloud provider. Confirmed live: `AKS_GKE`'s `azurerm = ">=3.17.0"` resolved 5.0.1, which made `node_provisioning_profile` a required block on `azurerm_kubernetes_cluster` and failed `tofu validate`/`plan` outright; pinning `"~> 4.0"` (resolving 4.81.0) fixed it with no code change. The same unbounded shape is still present in `EKS_GKE`'s `aws = ">=4.5.0"` and in the `google` constraint of five modules — `Istio_GKE`, `Bank_GKE`, `MC_Bank_GKE` (`>= 5.0`, plus `google-beta` on the first two) and `AKS_GKE`, `EKS_GKE` (`>=5.0.0`) — **now resolving 8.3.0, THREE majors past when most of these modules were written** (it was 7.43.0 when this was written on 2026-08-21; the five crossed a major boundary unattended in the weeks since, which is the whole point). `Container_Migration`, `Migration_Center` and `VMware_Engine` are bounded, at `>= 5.0, < 8.3` (`VMware_Engine` at `>= 5.39`, the first release with `deletion_delay_hours`) — **not the `< 6.0` they carried until 2026-09; dependabot widened all three** (#1014/#1015/#1018), and `Migration_Center`'s `aws` likewise to `>= 5.0, < 6.65` (#1017). `AKS_GKE`'s `azurerm = "~> 4.0"` is bounded too — the pessimistic operator caps it below 5.0 without naming an upper bound, so grepping for `<` will miss it.
+- **Provider version constraints must have an upper bound** (`~> N.0` or `>= X, < Y`). `.terraform.lock.hcl` is gitignored, so every `init` (CI, Cloud Build, local) re-resolves from the constraint alone; `AKS_GKE`'s unbounded `azurerm` once resolved 5.0.1 and failed `validate`. Still unbounded: `google` in `Istio_GKE`, `Bank_GKE`, `MC_Bank_GKE`, `AKS_GKE`, `EKS_GKE`, `google-beta` in `Istio_GKE` and `MC_Bank_GKE`, and `aws` in `EKS_GKE`. The current per-module constraints are in `versions.tf`/`provider.tf` (summarised in SKILLS.md §3.3); read them rather than trusting a copied number. A dependabot-raised ceiling (`< 8.3`) tracks the latest release, not a tested one.
 
-**A dependabot-maintained upper bound is a different thing from a tested one, and reads identically.** These bounds now track *latest published minus epsilon* rather than *latest verified*: `< 8.3` was chosen because 8.3.0 is what the registry currently offers, not because 8.2.x was exercised against these modules. That is still far better than unbounded — a bot-raised ceiling moves on a PR someone can see and revert, where an unbounded constraint moves silently on the next `init`. But do not read a narrow-looking upper bound as evidence that version was tried. Treat the unbounded five as latent, not merely theoretical. Lock files (`.terraform.lock.hcl`) are gitignored repo-wide, so the `~>` constraint in `versions.tf`/`provider.tf` is the *only* thing preventing this in CI and on the Cloud Build pipelines, which both run a fresh `init`.
+## CI Pipeline (manual-only) and local checks
 
-## CI Pipeline
+**All GitHub Actions workflows are manual-only** (owner decision 2026-10-13, after the org hit its Actions spending limit): every one is `workflow_dispatch` only, and none runs on push, PR or a schedule. Nothing gates a merge. Run the same checks locally with **`bash scripts/ci-local.sh`** (`--list` for sections, `--only <section>` repeatable, `--ai` for the two Claude prompts through your local Claude Code login). `scripts/validate_all_modules.sh` is an older sweep superseded by `ci-local.sh`. Start a workflow by hand with "Run workflow" / `gh workflow run <file>` only when the owner asks.
 
-**All GitHub Actions workflows are manual-only** (owner decision 2026-10-13, after the org hit its Actions spending limit): none runs on push, PR or a schedule. Run the same checks locally with **`bash scripts/ci-local.sh`** (`--list` for sections, `--only <section>`, `--ai` for the two Claude prompts through your local Claude Code login), or start a workflow with "Run workflow" / `gh workflow run <file>`.
+What to run for what you changed (cheap sections first):
+- docs, CLAUDE.md, skills, commands: `--only conventions --only docs-published` (`docs-published` needs network; it checks docs.radmodules.dev).
+- anything under `rad-ui/automation/`: `--only cloudbuild-args --only pipeline-scripts` (step-arg limits, then `bash -n` and every `scripts/*_test.sh`).
+- a module: `--only tf-fmt --only tf-validate --only tflint --only tf-test` (heavy: every module; on a shared machine run the module-directory commands above for just the one you touched).
 
-The GitHub Actions workflow (`.github/workflows/terraform-ci.yml`), when run, validates every module:
+`terraform-ci.yml` (format, validate, tflint, test, Trivy) validates **every** module on a manual dispatch; its changed-module detection only applies to the old push/PR triggers. `ci-local.sh` uses `terraform` when installed and falls back to `tofu`. **`test` runs on only 5 of 9 modules**: `AKS_GKE`, `Bank_GKE`, `EKS_GKE` and `MC_Bank_GKE` are excluded (`terraform-ci.yml` matrix `exclude`, mirrored by `TEST_EXCLUDE` in `ci-local.sh`) because their plan-run configures the kubernetes/helm providers from computed nested blocks that `mock_provider` cannot override.
 
-1. **format** — `terraform fmt -check -recursive modules/`
-2. **validate** — `terraform init -backend=false && terraform validate` per changed module
-3. **tflint** — Google ruleset via `.tflint.hcl`
-4. **test** — `terraform test` per module (mock providers, no GCP credentials). **Only 5 of 9 modules run here**: `AKS_GKE`, `Bank_GKE`, `EKS_GKE` and `MC_Bank_GKE` are excluded from the matrix (`.github/workflows/terraform-ci.yml:124-137`) because their plan-run configures the kubernetes/helm providers from computed nested blocks that `mock_provider` cannot override — `tofu test` fails locally on those four for the same reason.
-5. **security** — Trivy config scan (HIGH/CRITICAL, non-blocking)
+**Mock providers differ at `command = plan`.** Terraform leaves a mocked resource's computed attributes unknown; OpenTofu fills them with generated values (random mixed-case strings, empty lists for computed nested blocks). So a test can pass on one and fail on the other: (1) a mocked `random_id.hex` such as `XI5VmJx9YoV` reaches a resource name and fails the provider's name regex — pin `mock_resource "random_id" { defaults = { hex = "a1b2" } }`; (2) an output indexing a computed block with `[0]` hits an empty list — write `one(x[*].attr)` in the module.
 
-CI uses `terraform` (Terraform ~1.9) not `tofu`, but they are interchangeable for `init`/`validate`/`fmt`/`test`.
-
-**`test` is the exception: mock providers behave differently at `command = plan`.** Terraform leaves a mocked resource's computed attributes UNKNOWN at plan; OpenTofu fills them with generated values — random mixed-case strings, and EMPTY lists for computed nested blocks. A test can therefore pass on Terraform and fail on OpenTofu (the local `scripts/ci-local.sh` default) for two reasons: (1) a mocked `random_id.hex` such as `XI5VmJx9YoV` flows into a resource name and the google provider's name regex rejects it — pin realistic values with `mock_resource "random_id" { defaults = { hex = "a1b2" } }` in the test, since the real resource only emits lowercase hex; (2) an output indexing a computed block with `[0]` hits an empty list — write `one(x[*].attr)` in the module, which is also correct when a real API response omits the block. Both fixed in `Container_Migration`, `Migration_Center` and `VMware_Engine` (2026-10-13).
-
-**Five other workflows exist, and `terraform-ci.yml` is not the only gate.** `cloudbuild-lint.yml` (see the step-arg limit below), `convention-check.yml`, `docs-published.yml`, and the two Claude semantic reviewers:
-
-- **`claude-pr-review.yml`** reviews a PR (manual: pass `pr_number`, optional `base_ref`, default `main`). **`claude-weekly-audit.yml`** runs the (formerly weekly) audit and opens (or comments on) a `doc-audit` issue — **gated on TWO independent signals**, not just the model: the Claude narrative being anything other than exactly `CLEAN`, *or* `scripts/check_conventions.py` emitting a `FAIL`. Nothing is reported only when both are clean. That second signal is deterministic and deliberately survives the model being unavailable — a `FAIL` opens an issue on its own even with `ANTHROPIC_API_KEY` unset, and adds the `convention-drift` label. `WARN` findings are legitimate per-module variation and do not trigger it.
-- Both **resolve the Anthropic key from Secret Manager first** (`anthropic-api-key` in `GCP_PROJECT_ID`, via the same WIF the other jobs use), falling back to the per-repo GitHub secret, and they **print which source they used** — four hand-copied per-repo duplicates of one credential is why all four RAD repos broke on the same day. Rotate in Secret Manager; the repo secret is a backstop.
-- Both are pinned to **Haiku** and print the turn's cost, so a review that silently becomes expensive is visible.
-- **They fail LOUDLY** (#995, #1013). The original swallowed a non-zero exit with `|| echo "…error…" > review.txt`, so the step exited 0 while reviewing nothing — for two months, reporting SUCCESS the whole time. `claude` writes auth failures to **stdout**, not stderr, so both streams are dumped on failure; an empty review also fails.
-- ⚠️ A red **Security Review** here is therefore ambiguous by design: read the log before assuming it found something. An exhausted Anthropic balance surfaces as `api_error_status 400 / "Credit balance is too low"` with zero tokens used — the reviewer never ran, rather than objecting.
+The other workflows: `cloudbuild-lint.yml` (step-arg limits, below), `convention-check.yml` (`scripts/check_conventions.py`), `docs-published.yml` (`scripts/check_docs_published.py`), and the two Claude reviewers:
+- **`claude-pr-review.yml`** (job "Semantic Review"; pass `pr_number`, optional `base_ref`). It **refuses a PR from a fork** rather than run the fork's code with the job's secrets; review those locally with `ci-local.sh --ai`.
+- **`claude-weekly-audit.yml`** (the formerly weekly convention and doc audit) opens or comments on a `doc-audit` issue when the Claude narrative is anything but `CLEAN` or `check_conventions.py` prints a `FAIL` (that adds the `convention-drift` label). **It needs an Anthropic key:** the "Resolve the Anthropic API key" step exits 1 when neither source yields one, so the run stops there and opens no issue, even for a convention `FAIL`.
+- Both resolve the key from Secret Manager first (`anthropic-api-key` in `GCP_PROJECT_ID`, via WIF), fall back to the `ANTHROPIC_API_KEY` repo secret, and print which source they used. Rotate in Secret Manager.
+- Both use `claude-haiku-4-5` unless the repo variable `CLAUDE_REVIEW_MODEL` is set, and print the run's cost.
+- Both fail loudly (#995, #1013): an auth failure or an empty review turns the job red. A red run is therefore ambiguous — read the log first. `api_error_status 400 / "Credit balance is too low"` with zero tokens means the reviewer never ran.
 
 ## Deployment Pipelines (`rad-ui/automation/`)
 
@@ -323,6 +324,18 @@ used by two or more steps, or the build is rejected outright
 staging step and every step that sources from it, or this fires. Confirmed live
 2026-08-06: an extraction that staged the script but only referenced the volume in
 one step broke every destroy in production (7 failed deployments) until fixed.
+
+**`check_step_arg_limits.py` also fails a step that prints the contents of `terraform.tfvars.json`** (`cat …tfvars`, `jq '.' …tfvars`): it holds every sensitive variable in plaintext and the build log is readable by the deployment's owner. Printing key names (`jq keys`) is fine.
+
+**Never put state JSON, tfvars or plan files in a log, an upload or an archive** (#1098, #1106). Destroy uploads only a value-free inventory made by `scripts/redact_state_json.sh` (nothing is uploaded if redaction fails); every deployment archive `tar` excludes `terraform.tfvars.json`, `.terraform`, `tfplan*` and `*.tfplan`. Keep both when you touch these steps.
+
+**Other load-bearing pipeline details** (#1092, #1093, #1098):
+- Create and update run the `-refresh-only` apply only when the module has a `kubernetes_ready` output; otherwise the next plan refreshes state itself.
+- Clones are `git clone --depth 1`. Destroy's first attempt passes `-refresh=false` when the reconcile refresh before it succeeded.
+- The provider cache in GCS was removed (#1093); every `init` downloads providers.
+- Create and update export `RAD_RUN_TOKEN` (the build id, written to `/workspace/.rad_run_token`; each apply retry gets a new one). It exists for modules whose "run on every apply" trigger keys on it instead of `timestamp()` (partner-modules' `App_CloudRun/run_token.tf`); no module in this repo reads it yet.
+
+**After editing anything under `rad-ui/automation/`, run `bash scripts/ci-local.sh --only cloudbuild-args --only pipeline-scripts`.** The second section runs `bash -n` on every script and every `scripts/*_test.sh`; add a case to the matching `_test.sh` when you change a script's behaviour.
 
 **An invalid build produces no logs.** `gcloud builds log <id>` shows nothing;
 the reason is in `statusDetail` on the build record — use
@@ -374,15 +387,7 @@ changes *when* something is destroyed, never *what*), and a `moved` instance mus
 **both** its prior and new addresses targeted or OpenTofu refuses the targeted plan
 outright. Phase 1 is `plan -destroy`, not `apply -target`.
 
-**Create and update refuse to start when another build is already running for the same
-deployment.** Two builds share one Terraform state file; the second clears the first's
-lock as "stale" and both fail — confirmed live 2026-08-19, after the first had already
-built 46 real resources. The guard asks Cloud Build directly with `gcloud builds list
---ongoing` and matches the deployment id **client-side** in `awk`: filtering
-server-side on `substitutions._DEPLOYMENT_ID` scans the whole build history and was
-measured at >150s, which inside a build step is a hang, not a check. It refuses rather
-than queues, leaving the deployment in a terminal state the operator can retry. This
-check must stay *above* the stale-lock clear, which would otherwise paper over it.
+**All four pipelines refuse to start while an older build for the same deployment is running** (`scripts/guard_concurrent_build.sh`, #1026). Two builds share one state file; on 2026-08-19 an update cleared a running create's lock as "stale" and both failed after 46 real resources. The guard lists `--ongoing` builds and matches the deployment id client-side (a server-side substitution filter took >150s). The oldest build wins, so two that start together don't refuse each other. It **fails closed**: if it cannot complete the check it stops the build (exit 2), and only after the check passes does it clear a leftover lock itself (`LOCK_PATH`). Keep the lock clear inside the guard, never before it.
 
 **Purge no longer deletes the GCS deployment folder outright.** `cloudbuild_deployment_purge.yaml`
 now reports the folder's size/file count and **retains** the Terraform state and
@@ -486,19 +491,31 @@ hit.
 
 ## Working in This Repo with Claude Code
 
-**The `Edit`/`Write` pre-tool-use secret-scanning hook (`.claude/hooks/scan_secrets.py`)
-resolves its own script path relative to the shell's current working directory, not the
-repo root.** If a prior `Bash` command `cd`'d into a module directory (e.g.
-`modules/Istio_GKE`) and that directory persists as the shell's cwd, the next `Edit` call
-fails with `can't open file '.../modules/Istio_GKE/.claude/hooks/scan_secrets.py': [Errno
-2] No such file or directory` — the hook is looking for itself under the wrong directory.
-Fix: run `cd <repo-root>` (or use a subshell — `(cd modules/X && ...)` — for the `tofu`
-commands instead of a bare `cd`) so the shell's cwd is back at the repo root before the
-next `Edit`/`Write` call.
+**Instruction files.** This file is the source of truth. `AGENTS.md` is a pointer for other tools. Module rules: `SKILLS.md` (implementation guide) and `.agent/skills/module-conventions/SKILL.md` (binding conventions; the commands below check against it). `.agent/skills/` (Antigravity's format, used occasionally) also holds `repository-context`, `gke-application-modules`, `attached-cluster-modules` and generic Google Cloud skills. If any of them conflicts with this file, this file wins; fix the other one.
 
-## Agent Workflows
+**Slash commands** (`.claude/commands/`): `/add-module`, `/audit-module <Module>`, `/check-conventions`, `/security-scan [Module]`, `/add-docs [Modules]`, `/sync-docs`, `/deploy-test [Modules]` (deploys into a disposable test project you name, never into the RAD platform). Troubleshooting notes live in `docs/dev/troubleshooting.md`.
 
-`AGENTS.md` defines slash-command workflows to context-switch into specific module modes: `/istio`, `/bank`, `/multicluster`, `/attached`, `/troubleshoot`, `/maintain`, `/security`. Read `SKILLS.md` for the detailed implementation guide before making structural changes to any module.
+**Hooks** (`.claude/settings.json`):
+- PreToolUse `Edit|Write` → `.claude/hooks/scan_secrets.py`: blocks a hardcoded credential.
+- PostToolUse `Edit|Write` → `.claude/hooks/fmt_tf.py`: runs `fmt` on the edited `.tf` file.
+- Stop → `.claude/hooks/check_conventions_hook.py`: runs `check_conventions.py` on modules with uncommitted `.tf` changes and blocks on a `FAIL` there.
+
+The hook commands are relative paths, so they resolve against the shell's current directory: after a bare `cd modules/X`, the next `Edit` fails with `can't open file '.../modules/X/.claude/hooks/scan_secrets.py'`. `cd` back to the repo root, or use a subshell (`(cd modules/X && tofu validate)`).
+
+## How work is done
+
+- **Branches and commits:** work on a branch (a worktree if other sessions share the checkout). Commit messages are conventional (`fix(VMware_Engine): …`, `docs(claude-md): …`, `perf(pipeline): …`); the squash merge appends `(#N)`.
+- **Before you merge:** run the `ci-local.sh` sections for what you changed (see CI above) and paste the summary into the PR.
+- **Merging (the one way):** `gh pr merge <n> --squash --admin`. `--admin` is needed because branch protection asks for a review and CI is manual-only, so nothing else gates the merge.
+- **Deploying:** the Cloud Build pipelines read their YAML from `main` at trigger time, so a merge to `main` is live on the next platform build. The owner deploys and runs anything against the RAD platform or production; an agent only verifies read-only (`gcloud builds describe`, logs). `/deploy-test` is for a disposable test project the user names.
+- **Docs site:** `docs/modules/*.md` and `docs/labs/*.md` are published to docs.radmodules.dev by a manual per-page sync in the sibling `rad.github.io` repo (its SKILL.md §11). Source pages carry no YAML front matter. `docs/dev/` is internal and is not published.
+- **Dependabot provider PRs** widen a provider's upper bound (`< 8.3` …). Before merging one, run `tf-validate`/`tf-test` for the affected modules; the new ceiling is untested until someone deploys.
+- `README.md`, `CHANGELOG.md` and `LICENSE` at the root are upstream OpenTofu files, not this project's docs.
+
+### `VMware_Engine` destroy and create timing
+
+- Destroy deletes the private cloud **before** its network peering (#1067): deleting the peering while the cloud exists fails with `Error code 13, an internal error has occurred`, forever. `private_cloud.tf` depends on the peering to get that order; keep it. `deletion_delay_hours = 0` (with `send_deletion_delay_hours_if_zero`) avoids the API's 3-hour default delay and needs `google >= 5.39`.
+- The private cloud's create timeout is 240m (#1066): real creates took 2h43m and 2h56m. A timeout fails the apply while GCP keeps building the cloud outside state.
 
 ## Naming limits and shared-resource races (2026-08-20)
 

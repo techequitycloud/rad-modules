@@ -71,6 +71,14 @@ expressible as a resource (CLI installs, manifest applies, waiting for an IP), u
 variable; create provisioner uses `set -eo pipefail`; destroy provisioner uses `set +e` and
 `--ignore-not-found`. Put Kubernetes YAML under `manifests/` (raw) or `templates/` (templated).
 
+HARD RULE (#1106): never interpolate `${var.*}` into a local-exec `command`. Pass every value
+through the provisioner's `environment` map and use it as a quoted shell variable (`"$VAR"`);
+destroy provisioners fill `environment` from `self.triggers.*`. Every user-settable variable
+that reaches a script needs an anchored `validation` (`^...$`) and a `tofu test` run that
+proves shell metacharacters are rejected (`expect_failures`). Copy the shape of
+`modules/Istio_GKE/istiosidecar.tf` and the `shell_metacharacters_rejected` run in
+`modules/Istio_GKE/tests/validate.tftest.hcl`.
+
 Ensure every new .tf begins with the Apache 2.0 license header (copy from a neighbour).
 
 ---
@@ -96,9 +104,13 @@ Ensure every new .tf begins with the Apache 2.0 license header (copy from a neig
 
 **PHASE 8 — VALIDATE**
 
-From the module directory: `tofu fmt -recursive`, `tofu init -backend=false`, `tofu validate`.
+From the module directory: `tofu fmt -recursive`, `tofu init -backend=false`, `tofu validate`,
+and `tofu test` (it must include the shell-metacharacter run from Phase 5).
 Then from the repo root run `python3 scripts/check_conventions.py` and resolve any FAIL
 findings for the new module. Suggest a `rad-launcher` smoke test:
-`python3 rad-launcher/radlab.py -m <New_Name> -a create -p <proj> -b <bucket> -f <varfile>`.
+`python3 rad-launcher/radlab.py -m <New_Name> -a create -p <proj> -b <bucket> -f <varfile>`
+— the user runs it, into a disposable test project; never against the RAD platform.
+Add the module's two docs pages to the docs site too (see CLAUDE.md "How work is done");
+`scripts/check_docs_published.py` fails until they are live.
 
 Report what was created and any decisions left for the user.

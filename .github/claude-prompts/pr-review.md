@@ -29,10 +29,18 @@ Flag any hardcoded Azure/AWS/GCP credential (a credential field or a variable de
 literal). Flag credential variables missing sensitive = true. Safe forms: var.*, local.*,
 data.*, random_password.*, "".
 
-CHECK 5 — DOCUMENTATION DRIFT
+CHECK 5 — LOCAL-EXEC SHELL INJECTION (hard rule)
+For changed local-exec provisioners: flag any ${var.*} (or a value derived from a variable)
+inside `command`. Values must reach the script through the provisioner's `environment` map
+and be used as quoted shell variables; destroy provisioners take theirs from self.triggers.*.
+A user-settable variable that newly reaches a script needs an anchored validation (^...$) and
+a tofu test run rejecting shell metacharacters (expect_failures).
+
+CHECK 6 — DOCUMENTATION DRIFT
 If variables.tf or outputs.tf changed, is the module README's Inputs/Outputs table updated to
 match? If a variable's documentation URL changed, does module_documentation point to
-docs/labs/<Module>.md (not a LAB_GUIDE.md inside the module)?
+https://docs.radmodules.dev/docs/modules/<Module> or the GitHub URL of docs/labs/<Module>.md
+(not a LAB_GUIDE.md inside the module)?
 
 Begin your response with exactly one of:
   "**No issues found.**"          — if all checks pass cleanly

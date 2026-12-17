@@ -24,7 +24,7 @@ rad-modules/
 ├── docs/
 │   ├── labs/           # Per-module hands-on lab guides (one per module)
 │   └── modules/        # Per-module long-form technical deep dives (one per module)
-├── scripts/            # check_conventions.py, validate_all_modules.sh, standalone shell/Python demos
+├── scripts/            # check_conventions.py, check_docs_published.py, ci-local.sh (local CI), standalone demos
 ├── rad-launcher/       # Python CLI that drives `tofu` + GCS state for modules
 └── rad-ui/
     └── automation/     # Cloud Build YAMLs invoked by the RAD platform UI
@@ -91,9 +91,9 @@ python3 rad-launcher/radlab.py \
 | `cloudbuild_deployment_destroy.yaml` | `tofu destroy` | 3600s |
 | `cloudbuild_deployment_purge.yaml` | Purge: drop the deployment from RAD's records; no `tofu` run, state and files retained | 600s |
 
-Steps too large for Cloud Build's 10,000-character per-step-arg cap are extracted to `rad-ui/automation/scripts/` (`apply_infrastructure.sh`, `apply_infrastructure_update.sh`, `prepare_destroy.sh`, `handle_plan_cycle.sh`, plus `guard_concurrent_build.sh` — run by all four pipelines, it refuses to start while another build for the same deployment is running — and `rollout_timeout_policy.sh`, sourced by both apply scripts) and staged onto a shared `pipeline-scripts` volume. `check_step_arg_limits.py` enforces the cap, Cloud Build's rule that a named volume be used by two or more steps, and a ban on printing the contents of `terraform.tfvars.json` in a build log; `.github/workflows/cloudbuild-lint.yml` runs it in CI.
+Steps too large for Cloud Build's 10,000-character per-step-arg cap are extracted to `rad-ui/automation/scripts/` (`apply_infrastructure.sh`, `apply_infrastructure_update.sh`, `prepare_destroy.sh`, `handle_plan_cycle.sh`, plus `guard_concurrent_build.sh` — run by all four pipelines, it refuses to start while another build for the same deployment is running — and `rollout_timeout_policy.sh`, sourced by both apply scripts) and staged onto a shared `pipeline-scripts` volume. `check_step_arg_limits.py` enforces the cap, Cloud Build's rule that a named volume be used by two or more steps, and a ban on printing the contents of `terraform.tfvars.json` in a build log; `.github/workflows/cloudbuild-lint.yml` runs it when dispatched by hand (all workflows are manual-only); locally run `bash scripts/ci-local.sh --only cloudbuild-args --only pipeline-scripts`.
 
-The create, update, and destroy pipelines cache downloaded Terraform provider binaries in GCS at `gs://${_DEPLOYMENT_BUCKET_ID}/terraform-provider-cache/${_MODULE_NAME}/providers.tar.gz` using `TF_PLUGIN_CACHE_DIR`. The cache is restored before `tofu init` and saved back after a successful init; a missing cache is non-fatal.
+There is no provider cache: #1093 removed the GCS provider cache, so every `tofu init` downloads providers. Pipeline internals (self-heal, preflight, the concurrent-build guard, secret handling) are described in CLAUDE.md § Deployment Pipelines.
 
 The UI reads variable metadata (grouping, ordering, whether update-safe) from the `{{UIMeta ...}}` tags in each module's `variables.tf`. These tags are load-bearing — see the `module-conventions` skill.
 

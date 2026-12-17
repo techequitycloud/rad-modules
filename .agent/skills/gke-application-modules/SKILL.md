@@ -163,7 +163,7 @@ resource "null_resource" "deploy_bank_of_anthos" {
 
 **Primary/non-primary cluster distinction (MC_Bank_GKE only):** The `accounts-db` and `ledger-db` StatefulSets are deployed exclusively to `cluster1` (the primary cluster). Non-primary clusters apply all other manifests and rely on MCS to route to the databases on the primary. On re-apply, any pre-existing DB resources on non-primary clusters are deleted. `cluster1` is always the primary; this is hard-coded, not configurable.
 
-Templates in `templates/*.yaml.tpl` (ingress, nodeport service, managed cert, frontend/backend config) are rendered to disk with `templatefile(...)` before `kubectl apply`, so the deployed application can be tied to a module-specific global IP and managed certificate. `MC_Bank_GKE` adds two templates not present in the single-cluster variant: `multicluster_ingress.yaml.tpl` and `multicluster_service.yaml.tpl`.
+Only `MC_Bank_GKE` renders templates: `manifests.tf` writes `templates/*.yaml.tpl` (ingress, nodeport service, managed cert, frontend/backend config, configmap, `multicluster_ingress`, `multicluster_service`) to `manifests/` with `templatefile(...)` + `local_file`, so the app is tied to the module's global IP and managed certificate. The rendered `manifests/*.yaml` files are committed. `Bank_GKE`'s `templates/` is unreferenced by any `.tf` file; don't copy a pattern from it.
 
 `always_run = timestamp()` on the download resource forces a fresh pull every apply; keep it — Bank of Anthos releases are updated in place.
 
@@ -222,3 +222,14 @@ Keep `disable_dependent_services = false` and `disable_on_destroy = false` — s
 - **Istio destroy provisioner variables**: `triggers = { ... resource_creator_identity = var.resource_creator_identity }` looks redundant, but destroy provisioners cannot reference `var.*` directly — they must go through `self.triggers.*`. Keep the duplication.
 - **Global routing mode (MC_Bank_GKE)**: `routing_mode = "GLOBAL"` is required on the VPC for MCI/MCS to work. Do not flip to `REGIONAL`.
 - **Multiple copyright holders**: Some files carry `Google LLC`, others `Tech Equity Ltd` (e.g. `asm.tf`, `hub.tf`, `istiosidecar.tf`). Preserve whichever header is already present; don't normalize them in a drive-by.
+- **Local-exec values go through `environment`, never `${var.*}` in `command`** (#1106). See the `module-conventions` skill, "Post-Provisioning Scripts".
+
+- **Ordering chains**: ASM resources depend on the Hub membership, and the Hub destroy provisioner must run after ASM is gone; keep the `depends_on` chains. In `MC_Bank_GKE`, MCI needs the `glb.tf` global address before the MCI manifests apply, and `mcs.tf`'s destroy-time cleanup deletes MCI/MCS objects (tolerating missing ones) before the fleet features are removed.
+- **Never both Istio modes**: `istiosidecar.tf` and `istioambient.tf` use inverse `count`s on `install_ambient_mesh`; keep them mutually exclusive.
+## Maintenance
+
+- **GKE versions:** none of these modules pins `min_master_version`; they set `release_channel` (default `REGULAR`) and Google picks the version. Don't add a version pin to "upgrade" a cluster; changing the channel is the lever.
+- **Istio version (Istio_GKE):** update the `istio_version` default in `variables.tf` and the matching assertion in `tests/validate.tftest.hcl`. Before choosing it, compare what GKE serves on the channel (`gcloud container get-server-config --region=<region> --format=json`) with Istio's supported-releases table (istio.io/latest/docs/releases/supported-releases/); support windows are about 4 Kubernetes minors and releases go EOL roughly every 6 months. Confirm `samples/addons/{prometheus,jaeger,grafana,kiali}.yaml` exist on the new `release-<X.Y>` branch: a missing file only prints a warning and the addon silently doesn't install. Then grep `ISTIO_VERSION=`, `istio_version` and the old version across `modules/`, `scripts/` and `docs/` — the two lab scripts pin their own copy.
+- **Bank of Anthos version:** update `local.bank_of_anthos_version` in both `Bank_GKE/deploy.tf` and `MC_Bank_GKE/deploy.tf` (see Gotchas for the tarball and Workload Identity checks).
+- **Adding or removing an MC_Bank_GKE cluster:** change `local.cluster_configs` in `variables.tf` and the matching static `kubernetes` provider alias in `gke.tf`. Removing a key destroys that cluster's Hub and mesh memberships; drain its workloads first, and review the plan for replacements.
+- **Before a maintenance apply:** review `tofu plan` for unexpected `-/+` replacements and flag any to the user. **After it:** `tofu state list`, `kubectl get pods -A`, `gcloud container fleet mesh describe` (CSM) or `istioctl verify-install` (Istio), and the Bank of Anthos frontend login.

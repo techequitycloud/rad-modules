@@ -84,7 +84,22 @@ absent.
 
   a) README.md exists and its Inputs table lists every variable in variables.tf with
      matching defaults (minus the {{UIMeta}} tag).
-  b) `module_documentation` default in variables.tf points to the GitHub URL of
+  b) `module_documentation` default in variables.tf points to
+     `https://docs.radmodules.dev/docs/modules/<Module>` or the GitHub URL of
      `docs/labs/<Module>.md` — NOT a LAB_GUIDE.md inside the module directory.
   c) The lab guide `docs/labs/<Module>.md` exists.
   d) No `LAB_GUIDE.md` file exists inside the module directory.
+
+---
+
+**CHECK 9 — LOCAL-EXEC SHELL INJECTION (hard rule, #1106)**
+
+For every `provisioner "local-exec"` in the module:
+  a) `command` contains no `${var.*}` and no value derived from a variable. Values arrive
+     through the provisioner's `environment` map and are used as quoted shell variables
+     (`"$VAR"`); destroy provisioners fill `environment` from `self.triggers.*`.
+  b) Every user-settable variable that reaches a script has an anchored `validation`
+     (`^...$`) in variables.tf, and `tests/*.tftest.hcl` has a run that passes shell
+     metacharacters and lists the variable in `expect_failures`.
+Model: `modules/Istio_GKE/istiosidecar.tf` and `tests/validate.tftest.hcl`
+(`shell_metacharacters_rejected`). Report each violation as HIGH.

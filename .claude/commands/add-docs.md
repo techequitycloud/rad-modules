@@ -51,8 +51,11 @@ rather than overwriting hand-written exercises.
 
 **AFTER GENERATING**
 
-  - Set/verify `module_documentation` default in variables.tf points to the GitHub URL of
+  - Set/verify `module_documentation` default in variables.tf points to
+    `https://docs.radmodules.dev/docs/modules/<Module>` (preferred) or the GitHub URL of
     `docs/labs/<Module>.md`.
+  - `docs/modules/` and `docs/labs/` pages carry no YAML front matter; publishing them is a
+    manual sync in `rad.github.io`. Check with `bash scripts/ci-local.sh --only docs-published`.
   - Add the module to the "Module Families" table in CLAUDE.md if missing. Do NOT add it to
     README.md — that file is the upstream OpenTofu project README and has no module list.
   - Report what was written/updated per module. Do not commit unless asked.

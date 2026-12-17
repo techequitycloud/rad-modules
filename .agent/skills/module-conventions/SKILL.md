@@ -162,6 +162,56 @@ provider "google-beta" {
 
 If a new module needs `google-beta`, it must use Pattern B so the beta provider also gets the impersonated token.
 
+## Post-Provisioning Scripts (`null_resource` + `local-exec`)
+
+Anything Terraform cannot express (CLI installs, manifest applies, readiness polls) runs in a `null_resource` `local-exec`. These scripts run in Cloud Build as the platform identity, so they are a code-execution surface.
+
+**Hard rule (#1106): never interpolate `${var.*}` into a local-exec `command`.**
+
+```hcl
+resource "null_resource" "install" {
+  triggers = {
+    cluster_name              = var.gke_cluster
+    region                    = var.region
+    project_id                = local.project.project_id
+    resource_creator_identity = var.resource_creator_identity
+  }
+
+  provisioner "local-exec" {
+    interpreter = ["/bin/bash", "-c"]
+    command     = <<-EOF
+      set -eo pipefail
+      gcloud container clusters get-credentials "$GKE_CLUSTER" --region "$GKE_REGION" --project "$GCP_PROJECT_ID" \
+        $${RESOURCE_CREATOR_IDENTITY:+"--impersonate-service-account=$RESOURCE_CREATOR_IDENTITY"}
+    EOF
+    # Values reach the script as environment variables, never as script text.
+    environment = {
+      GKE_CLUSTER               = var.gke_cluster
+      GKE_REGION                = var.region
+      GCP_PROJECT_ID            = local.project.project_id
+      RESOURCE_CREATOR_IDENTITY = var.resource_creator_identity
+    }
+  }
+
+  provisioner "local-exec" {
+    when        = destroy
+    interpreter = ["/bin/bash", "-c"]
+    command     = <<-EOF
+      set +e
+      kubectl delete namespace demo --ignore-not-found || echo "Warning: cleanup failed"
+    EOF
+    environment = {
+      GKE_CLUSTER = self.triggers.cluster_name   # destroy reads only self.triggers.*
+    }
+  }
+}
+```
+
+- Use every value as a **quoted** shell variable (`"$GKE_CLUSTER"`).
+- Destroy provisioners fill `environment` from `self.triggers.*`, so `triggers` must hold every value destroy needs.
+- **Every user-settable variable that reaches a script needs an anchored `validation`** (`^...$`, for example `^[a-z]([-a-z0-9]{0,38}[a-z0-9])?$` for `gke_cluster`) **and a `tofu test` run** that passes shell metacharacters and lists the variable in `expect_failures`. Model: the `shell_metacharacters_rejected` run in `modules/Istio_GKE/tests/validate.tftest.hcl`.
+- Create provisioners use `set -eo pipefail`; destroy provisioners use `set +e`, `--ignore-not-found` and `|| echo "Warning: ..."` so destroy never blocks.
+
 ## main.tf Boilerplate
 
 Every module's `main.tf` starts with this scaffold. The exact shape varies (`AKS_GKE` uses an unconditional `random_id`, `Bank_GKE` makes it conditional), but the ingredients are identical:
@@ -253,3 +303,4 @@ Long-form hands-on lab guide shared across the repo. Lives at `docs/labs/<Module
 9. Run `tofu fmt -recursive` and `tofu validate` in the module directory before committing.
 10. Smoke test via `rad-launcher` with a minimal `--varfile` before declaring done.
 11. Give every `required_providers` entry an upper bound (`~> N.0`, not a bare `>= N.0.0`). `.terraform.lock.hcl` is gitignored repo-wide, so an unbounded constraint lets a fresh `tofu init` silently resolve a new major version and break the module before it reaches the cloud provider — confirmed live when `AKS_GKE`'s unbounded `azurerm` constraint resolved 5.0.1 and failed on a newly-required `node_provisioning_profile` block.
+12. For every user-settable variable that reaches a `local-exec` script: pass it through `environment` (never `${var.*}` in `command`), give it an anchored `validation`, and add a `tofu test` run proving shell metacharacters are rejected (see "Post-Provisioning Scripts").
