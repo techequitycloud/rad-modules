@@ -259,8 +259,11 @@ fi
 # only a MISSING secret (warned as RAD_SENSITIVE_REFS_MISSING, applied blank),
 # so a deployment can always be torn down; a reference failing the ownership
 # checks still fails the destroy.
+# (The marker lines let resolve_sensitive_refs_test.sh run this exact call.)
+# >>> resolve_sensitive_refs
 ( cd "$TARGET_DIR" && PROJECT_ID="$PROJECT_ID" DEPLOYMENT_ID="$DEPLOYMENT_ID" FILES_PATH="$FILES_PATH" \
     bash "$(dirname "${BASH_SOURCE[0]}")/resolve_sensitive_refs.sh" --best-effort ) || exit 1
+# <<< resolve_sensitive_refs
 
 log "📋 Workspace contents prepared:"
 ls -la "$TARGET_DIR" || true

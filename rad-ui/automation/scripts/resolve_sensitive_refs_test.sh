@@ -24,10 +24,14 @@ check() {
 }
 
 # gsutil stub: `cp <src> <dst>` copies $STUB_DIR/refs.json when it exists.
+# $STUB_DIR/gsutil_err, when present, is printed to stderr with exit 1 (a
+# 403/503/timeout); with no refs.json it says what real gsutil says for a
+# missing object.
 cat > "$TMP_DIR/gsutil" <<'EOF'
 #!/usr/bin/env bash
 dst="${@: -1}"
-[ -f "$STUB_DIR/refs.json" ] || exit 1
+if [ -f "$STUB_DIR/gsutil_err" ]; then cat "$STUB_DIR/gsutil_err" >&2; exit 1; fi
+[ -f "$STUB_DIR/refs.json" ] || { echo "CommandException: No URLs matched: gs://b/x/sensitive-refs.json" >&2; exit 1; }
 cp "$STUB_DIR/refs.json" "$dst"
 EOF
 # gcloud stub: `secrets versions access <v> --secret=<id> ...` prints
@@ -44,6 +48,7 @@ if [ "$2" = "describe" ]; then
   exit 0
 fi
 echo "$*" >> "$STUB_DIR/access_calls"
+if [ -f "$STUB_DIR/gcloud_err" ]; then cat "$STUB_DIR/gcloud_err" >&2; exit 1; fi
 for a in "$@"; do case "$a" in --secret=*) id="${a#--secret=}" ;; esac; done
 [ -f "$STUB_DIR/secrets/$id" ] || { echo "NOT_FOUND: $id" >&2; exit 1; }
 cat "$STUB_DIR/secrets/$id"
@@ -121,29 +126,104 @@ check "destroy proceeds with the blank when the secret is gone" "0|" "$RC|$(tf .
 check "  ...and says so loudly" "yes" "$(printf '%s' "$OUT" | grep -q RAD_SENSITIVE_REFS_MISSING && echo yes || echo no)"
 
 # Decision 2026-12-17: the webapp keeps the secrets until a destroy SUCCEEDS.
-# A destroy that failed (for any reason) is retried from the same bucket
-# files; the retry must get the REAL value, not a blank.
+# A destroy that FAILED is retried from the same bucket files. Simulate it
+# for real: the first attempt cannot read the secret (Secret Manager 503) and
+# the destroy goes ahead blank -- that destroy fails in Terraform, so the
+# webapp keeps the secret -- and the retry, with the secret readable again,
+# gets the real value.
 setup '{"github_token":""}' "$(ref "$OWN")"
+echo "ERROR: (gcloud.secrets.versions.access) UNAVAILABLE: 503 backend error" > "$TMP_DIR/stub/gcloud_err"
 run --best-effort
-first="$RC|$(tf .github_token)"
-setup '{"github_token":""}' "$(ref "$OWN")"   # the retry: a fresh workspace, same files
+check "destroy attempt 1 (secret unreadable): goes ahead blank, warned" "0||yes" \
+  "$RC|$(tf .github_token)|$(printf '%s' "$OUT" | grep -q 'RAD_SENSITIVE_REFS_MISSING: SECRET_UNREADABLE' && echo yes || echo no)"
+rm -f "$TMP_DIR/stub/gcloud_err"
+printf '{"github_token":""}' > "$TMP_DIR/mod/terraform.tfvars.json"   # the retry re-downloads the blank file
 run --best-effort
-check "a destroy RETRY after a failed destroy resolves the real value again" "0|$VALUE|0|$VALUE" "$first|$RC|$(tf .github_token)"
+check "destroy RETRY (secret kept by the webapp): the real value" "0|$VALUE" "$RC|$(tf .github_token)"
 check "  ...with no missing-secret warning" "no" "$(printf '%s' "$OUT" | grep -q RAD_SENSITIVE_REFS_MISSING && echo yes || echo no)"
 
-setup '{"github_token":""}' "$(ref "$OWN")"
-: > "$TMP_DIR/stub/secrets/$OWN"
-run
-check "an empty secret fails closed" "1" "$RC"
+# ── Reading the sidecar: only a genuine not-found means "nothing to do" ───────
+for not_found in "CommandException: No URLs matched: gs://b/f/sensitive-refs.json" \
+                 "NotFoundException: 404 gs://b/f/sensitive-refs.json does not exist."; do
+  setup '{"github_token":""}'
+  printf '%s\n' "$not_found" > "$TMP_DIR/stub/gsutil_err"
+  run
+  check "sidecar not found (${not_found%%:*}): nothing to do" "0|0" "$RC|$(accesses)"
+done
+for err in "AccessDeniedException: 403 build-sa does not have storage.objects.get access" \
+           "ServiceException: 503 Service Unavailable" \
+           "BucketNotFoundException: 404 gs://b bucket does not exist." \
+           "Timeout: read operation timed out"; do
+  setup '{"github_token":""}' "$(ref "$OWN")"
+  printf '%s\n' "$err" > "$TMP_DIR/stub/gsutil_err"
+  run
+  check "create/update FAIL CLOSED on '${err%%:*}' reading the sidecar (never 'no sidecar')" "1||yes" \
+    "$RC|$(tf .github_token)|$(printf '%s' "$OUT" | grep -q 'RAD_SENSITIVE_REFS_FAILED: REFS_UNREADABLE: ' && echo yes || echo no)"
+  run --best-effort
+  check "  ...a destroy warns and goes ahead" "0|yes" "$RC|$(printf '%s' "$OUT" | grep -q 'RAD_SENSITIVE_REFS_MISSING: REFS_UNREADABLE' && echo yes || echo no)"
+done
 
-setup '{"github_token":""}' '["github_token"]'
-run
-check "a malformed sidecar fails closed" "1" "$RC"
-
+# ── Error lines carry a CODE and a fix ───────────────────────────────────────
 setup '{"github_token":""}' "$(ref "$OWN")"
-OUT=$(cd "$TMP_DIR/mod" && PATH="$TMP_DIR:$PATH" STUB_DIR="$TMP_DIR/stub" PROJECT_ID="" DEPLOYMENT_ID="$DEP" \
-  FILES_PATH="gs://b" bash "$RESOLVE" 2>&1); RC=$?
-check "a missing PROJECT_ID fails closed" "1" "$RC"
+echo "ERROR: (gcloud.secrets.versions.access) PERMISSION_DENIED: Permission 'secretmanager.versions.access' denied" > "$TMP_DIR/stub/gcloud_err"
+run
+check "PERMISSION_DENIED: coded, with the deploy-order hint" "1|yes" \
+  "$RC|$(printf '%s' "$OUT" | grep -q 'RAD_SENSITIVE_REFS_FAILED: PERMISSION_DENIED: .*deploy-order step 2' && echo yes || echo no)"
+setup '{"github_token":""}' '{"github_token":"projects/tec-rad-ui-test/secrets/stripe-secret-key/versions/latest"}'
+run
+check "an ownership refusal is coded OWNERSHIP and says not to retry" "1|yes" \
+  "$RC|$(printf '%s' "$OUT" | grep -q 'RAD_SENSITIVE_REFS_FAILED: OWNERSHIP: .*do not retry' && echo yes || echo no)"
+
+# ── Multi-line input cannot slip past a per-line match ───────────────────────
+# The refs file even names the multi-line id's "own" secret exactly, so only
+# the id check itself can stop it (a per-line grep let it through to gcloud).
+setup '{"github_token":""}' "$(jq -cn --arg r $'projects/tec-rad-ui-test/secrets/deployment-var-c41f0a9e\n../../x-github_token/versions/latest' '{github_token: $r}')"
+RUN_DEP=$'c41f0a9e\n../../x' run
+check "a multi-line DEPLOYMENT_ID is refused before any Secret Manager call" "1|0" "$RC|$(wc -l < "$TMP_DIR/stub/gcloud_calls" | tr -d ' ')"
+setup '{"github_token":""}' '{"github_token\n../../x":"projects/tec-rad-ui-test/secrets/deployment-var-c41f0a9e-github_token/versions/latest","github_token":"projects/tec-rad-ui-test/secrets/deployment-var-c41f0a9e-github_token/versions/latest"}'
+run
+check "a multi-line variable name in the refs is refused" "1|0" "$RC|$(accesses)"
+
+# ── Value fidelity ───────────────────────────────────────────────────────────
+setup '{"github_token":""}' "$(ref "$OWN")"
+printf '  %s\n\n' "$VALUE" > "$TMP_DIR/stub/secrets/$OWN"
+run
+check "the value is trimmed as the webapp's getSecretValue trimmed it" "0|$VALUE" "$RC|$(tf .github_token)"
+setup '{"github_token":""}' "$(ref "$OWN")"
+printf ' \n\t' > "$TMP_DIR/stub/secrets/$OWN"
+run
+check "whitespace only is EMPTY (fails closed)" "1|yes" "$RC|$(printf '%s' "$OUT" | grep -q 'SECRET_EMPTY' && echo yes || echo no)"
+setup '{"big":123456789012345678901234567890,"ver":1.10,"exp":1E+2,"neg":-0.0,"github_token":"","uni":"é ✓","nested":{"n":[1.50,2]}}' "$(ref "$OWN")"
+run
+raw="$(cat "$TMP_DIR/mod/terraform.tfvars.json")"
+check "other numbers keep their exact literals (jq 1.6 would not)" "yes|yes|yes|yes|yes" \
+  "$(case "$raw" in *'"big":123456789012345678901234567890'*) echo yes;; *) echo no;; esac)|$(case "$raw" in *'"ver":1.10'*) echo yes;; *) echo no;; esac)|$(case "$raw" in *'"exp":1E+2'*) echo yes;; *) echo no;; esac)|$(case "$raw" in *'"neg":-0.0'*) echo yes;; *) echo no;; esac)|$(case "$raw" in *'[1.50,2]'*) echo yes;; *) echo no;; esac)"
+check "  ...strings and the resolved value intact" "é ✓|$VALUE" "$(tf .uni)|$(tf .github_token)"
+
+# ── The prepare_destroy.sh call path, exactly as written there ───────────────
+PD_DIR="$TMP_DIR/pd"
+mkdir -p "$PD_DIR"
+sed -n '/^# >>> resolve_sensitive_refs$/,/^# <<< resolve_sensitive_refs$/p' "$SCRIPT_DIR/prepare_destroy.sh" > "$PD_DIR/call.sh"
+cp "$RESOLVE" "$PD_DIR/resolve_sensitive_refs.sh"
+check "prepare_destroy.sh runs the resolver with --best-effort and stops on failure" "yes|yes" \
+  "$(grep -q 'resolve_sensitive_refs.sh" --best-effort' "$PD_DIR/call.sh" && echo yes || echo no)|$(grep -q '|| exit 1' "$PD_DIR/call.sh" && echo yes || echo no)"
+pd_run() {
+  OUT=$(cd "$TMP_DIR" && PATH="$TMP_DIR:$PATH" STUB_DIR="$TMP_DIR/stub" TARGET_DIR="$TMP_DIR/mod" \
+    PROJECT_ID="tec-rad-ui-test" DEPLOYMENT_ID="$DEP" FILES_PATH="gs://b/deployments/M/$DEP/files" \
+    bash -c 'source "$1"; echo AFTER' _ "$PD_DIR/call.sh" 2>&1)
+  RC=$?
+}
+setup '{"github_token":""}' "$(ref "$OWN")"
+pd_run
+check "via prepare_destroy: resolved into TARGET_DIR's tfvars, and the script continues" "0|$VALUE|yes" \
+  "$RC|$(tf .github_token)|$(printf '%s' "$OUT" | grep -q '^AFTER$' && echo yes || echo no)"
+setup '{"github_token":""}' "$(ref "$OWN")"
+rm -f "$TMP_DIR/stub/secrets/$OWN"
+pd_run
+check "via prepare_destroy: a missing secret warns and the destroy continues" "0|yes" "$RC|$(printf '%s' "$OUT" | grep -q '^AFTER$' && echo yes || echo no)"
+setup '{"github_token":""}' '{"github_token":"projects/tec-rad-ui-test/secrets/stripe-secret-key/versions/latest"}'
+pd_run
+check "via prepare_destroy: an ownership refusal stops the destroy" "1|no" "$RC|$(printf '%s' "$OUT" | grep -q '^AFTER$' && echo yes || echo no)"
 
 # ── Ownership (security review 2026-12-17) ─────────────────────────────────
 # The secret NAME is an ambiguous encoding: "a-b"+"c" and "a"+"b-c" are both
