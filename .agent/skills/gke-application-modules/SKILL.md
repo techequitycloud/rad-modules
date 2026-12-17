@@ -171,6 +171,14 @@ Only `MC_Bank_GKE` renders templates: `manifests.tf` writes `templates/*.yaml.tp
 
 **Not installed by the module.** `var.deploy_application` exists but is not wired into `istiosidecar.tf` / `istioambient.tf`, so Bookinfo is never deployed regardless of its value (a known gap, recorded in the variable's own description). What the scripts do is label the `default` namespace `istio-injection=enabled` (sidecar mode) and install the observability addons; Bookinfo is then deployed by hand into that pre-labelled namespace per `docs/labs/Istio_GKE.md`. Do not assume the flag works when composing this module into a lab.
 
+## Managed Cloud Service Mesh invariants (moved from CLAUDE.md)
+
+`Bank_GKE` and `MC_Bank_GKE` provision Cloud Service Mesh via `google_gke_hub_feature_membership` with `mesh { management = "MANAGEMENT_AUTOMATIC" }`. Two things follow from that which are easy to get wrong:
+
+- **CSM's version is not a module input.** Google selects it from the cluster's GKE `release_channel` at provision time — there is no Terraform-settable version. A `cloud_service_mesh_version`-style variable is dead code unless it is actually threaded into an `asmcli` invocation; both modules previously had exactly this variable declared and unused, with a stale default. Don't add one back without wiring it to something real.
+- **The CSM revision label must be derived from `release_channel`, never hardcoded.** The namespace label `istio.io/rev` selects which control-plane revision injects sidecars: `asm-managed` (REGULAR), `asm-managed-rapid` (RAPID), `asm-managed-stable` (STABLE). A label naming a revision the cluster's channel isn't serving does **not** error — injection is silently skipped, so the app comes up with zero sidecars while `tofu apply` reports success. Both modules compute this once as `local.asm_revision` in `main.tf` and reference it everywhere the label is set (namespace `metadata.labels`, `kubectl label --overwrite`, and — for `MC_Bank_GKE` — the `istio-<revision>` mesh-config ConfigMap name in `templates/configmap.yaml.tpl`). If you add CSM to another module, copy this pattern rather than hardcoding `asm-managed`.
+- **`meshconfig.googleapis.com` must be enabled alongside `mesh.googleapis.com`.** `asm.tf`'s `verify_mesh_api_activation` guard polls for both and `exit 1`s after 300s if either is missing — a module that enables only `mesh.googleapis.com` will hard-fail its own mesh gate every time. Confirmed live: `Bank_GKE`'s `default_apis` was missing it while `MC_Bank_GKE`'s always had it.
+
 ## Networking (`network.tf`)
 
 All three modules create:

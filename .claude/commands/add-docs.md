@@ -4,7 +4,7 @@ $ARGUMENTS is a comma/space-separated list of module names (e.g. "Istio_GKE", "B
 EKS_GKE"). If empty, process every module under `modules/`.
 
 For each module, produce/update three artifacts to match `variables.tf`/`outputs.tf` and the
-shapes defined in `.agent/skills/module-conventions/SKILL.md` → "Documentation". Read an
+shapes defined in `.claude/skills/module-conventions/SKILL.md` → "Documentation". Read an
 existing well-formed module (Bank_GKE or Container_Migration) first to match table style.
 
 ---
@@ -56,6 +56,6 @@ rather than overwriting hand-written exercises.
     `docs/labs/<Module>.md`.
   - `docs/modules/` and `docs/labs/` pages carry no YAML front matter; publishing them is a
     manual sync in `rad.github.io`. Check with `bash scripts/ci-local.sh --only docs-published`.
-  - Add the module to the "Module Families" table in CLAUDE.md if missing. Do NOT add it to
+  - Add the module to the module table in CLAUDE.md ("What this repo is") if missing. Do NOT add it to
     README.md — that file is the upstream OpenTofu project README and has no module list.
   - Report what was written/updated per module. Do not commit unless asked.

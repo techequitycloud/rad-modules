@@ -3,7 +3,7 @@
 Convention checker for the rad-modules repository.
 
 Validates every module under modules/ against the binding rules documented in
-CLAUDE.md and .agent/skills/module-conventions/SKILL.md:
+CLAUDE.md and .claude/skills/module-conventions/SKILL.md:
 
   1. The ten standard variables are declared in every module
   2. enable_services is declared (group 0 API toggle)

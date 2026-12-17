@@ -1,5 +1,5 @@
 Find and fix all documentation drift between the rad-modules codebase and its docs
-(CLAUDE.md, SKILLS.md, `.agent/skills/*`, `docs/dev/*`, per-module README.md,
+(CLAUDE.md, `.claude/skills/*`, `.agent/skills/*`, `docs/dev/*`, per-module README.md,
 `docs/modules/<Module>.md` and `docs/labs/<Module>.md`). AGENTS.md is only a pointer to
 CLAUDE.md; it should hold no module facts — if it does, move them and leave the pointer.
 
@@ -11,10 +11,10 @@ Run every check below and apply fixes directly.
 
 List every directory under `modules/` that is a real module (has main.tf or variables.tf;
 PascalCase_WithUnderscores name). Compare against:
-  a) The "Module Families" table in CLAUDE.md.
+  a) The module table in CLAUDE.md ("What this repo is").
   b) (Nothing in README.md — it is the upstream OpenTofu project README and carries no module
      list. Do not add one.)
-  c) Any module enumeration in SKILLS.md and `.agent/skills/*/SKILL.md`.
+  c) Any module enumeration in `.claude/skills/*/SKILL.md` and `.agent/skills/*/SKILL.md`.
 Add missing modules; remove entries whose directory no longer exists. Keep the
 "what it deploys" one-liners accurate.
 
@@ -49,16 +49,16 @@ For each module:
 
 **CHECK 4 — SKILL FILE ACCURACY**
 
-For each `.agent/skills/*/SKILL.md`, verify any file lists, module names, variable names,
+For each `.claude/skills/*/SKILL.md` and `.agent/skills/*/SKILL.md`, verify any file lists, module names, variable names,
 or counts it states still match the codebase. Update stale references. Pay attention to
-module-conventions/SKILL.md (the ten standard variables, provider patterns) and
+`.claude/skills/module-conventions/SKILL.md` (the ten standard variables, provider patterns) and
 repository-context/SKILL.md.
 
 ---
 
 **CHECK 5 — SCRIPT & PATH REFERENCES**
 
-Scan CLAUDE.md, SKILLS.md, `docs/dev/*.md`, `.agent/skills/*/SKILL.md` and `.claude/commands/*.md` for references to `scripts/<name>`,
+Scan CLAUDE.md, `.claude/skills/*/SKILL.md`, `docs/dev/*.md`, `.agent/skills/*/SKILL.md` and `.claude/commands/*.md` for references to `scripts/<name>`,
 `rad-launcher/<name>`, and workflow files. Verify each path exists; fix broken references.
 
 ---

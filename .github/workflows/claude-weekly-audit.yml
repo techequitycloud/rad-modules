@@ -6,7 +6,7 @@ name: Weekly Convention & Doc Audit
 #   - CLAUDE.md "Module Families" / README module list vs actual modules/
 #   - README Inputs/Outputs tables vs variables.tf/outputs.tf
 #   - module_documentation lab-guide URLs and docs/labs/<Module>.md presence
-#   - Script/path references in CLAUDE.md, SKILLS.md, docs/dev, skills and commands
+#   - Script/path references in CLAUDE.md, docs/dev, skills and commands
 #
 # Opens a GitHub issue labelled "doc-audit" when problems are found; appends a
 # comment if an open one already exists.
