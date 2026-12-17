@@ -95,7 +95,7 @@ def main() -> None:
         "(scripts/check_conventions.py):\n\n"
         + "\n".join(relevant)
         + "\n\nFix these before finishing — see "
-        ".agent/skills/module-conventions/SKILL.md. WARN-level findings and "
+        ".claude/skills/module-conventions/SKILL.md. WARN-level findings and "
         "pre-existing FAILs in untouched modules are intentionally ignored."
     )
     print(json.dumps({"decision": "block", "reason": reason}))

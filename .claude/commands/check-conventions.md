@@ -1,5 +1,5 @@
 Check every module under `modules/` for convention drift against the binding rules in
-`.agent/skills/module-conventions/SKILL.md` and CLAUDE.md.
+`.claude/skills/module-conventions/SKILL.md` and CLAUDE.md.
 
 rad-modules has NO shared foundation module — each module is independent. "Drift" here
 means a module diverging from the repo-wide conventions, not from a parent module.

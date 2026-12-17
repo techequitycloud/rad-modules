@@ -157,6 +157,6 @@ The cluster is the dominant cost. To tear everything down:
 4. Optionally `2` to disable the APIs and `1` to remove Istio binaries.
 5. Delete `./gcp-istio-traffic/`.
 
-See [SKILLS.md](../../SKILLS.md) (§10, Standalone Lab Scripts) for the
+See [docs/dev/lab-scripts.md](../../docs/dev/lab-scripts.md) for the
 `.env`/`MODE`/`ISTIO_MODE` conventions shared by this script and
 `gcp-istio-security.sh`.

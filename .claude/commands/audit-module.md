@@ -4,7 +4,7 @@ Resolve $ARGUMENTS to a directory under `modules/` (e.g. "Istio_GKE", "Bank_GKE"
 "AKS_GKE"). If it doesn't match a directory, report the available modules and stop.
 
 Run every check below and report findings. For each issue, state what is wrong and the
-correct fix per `.agent/skills/module-conventions/SKILL.md`. End with:
+correct fix per `.claude/skills/module-conventions/SKILL.md`. End with:
   "Module $ARGUMENTS: N issue(s) found." or "Module $ARGUMENTS passes all checks."
 
 You may run `python3 scripts/check_conventions.py --modules-dir modules/` first for the

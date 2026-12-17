@@ -1,7 +1,7 @@
 You are performing a weekly convention and documentation audit of the rad-modules OpenTofu
 repository — a catalog of independent GCP / multi-cloud Kubernetes reference-architecture
 modules (no shared foundation module). Conventions live in CLAUDE.md and
-.agent/skills/module-conventions/SKILL.md.
+.claude/skills/module-conventions/SKILL.md.
 
 A deterministic convention check already ran; its output is in /tmp/conventions.txt. Read it
 first with Read, then use Read, Grep, Glob, and Bash to run ALL checks below.
@@ -13,8 +13,8 @@ documented module-type exception (AKS/EKS omit enable_services; non-cluster modu
 trusted_users).
 
 CHECK 2 — MODULE LIST
-List every directory under modules/ that is a real module. Compare against the "Module
-Families" table in CLAUDE.md. Report modules missing from it, or table entries with no
+List every directory under modules/ that is a real module. Compare against the module
+table in CLAUDE.md ("What this repo is"). Report modules missing from it, or table entries with no
 directory. Skip README.md — it is the upstream OpenTofu project README and has no module list.
 
 CHECK 3 — README TABLE ACCURACY
@@ -30,7 +30,7 @@ inside the module directory.
 
 CHECK 5 — REFERENCES
 Verify every scripts/<name>, rad-launcher/<name>, and workflow path referenced in CLAUDE.md,
-SKILLS.md, docs/dev/*.md, .agent/skills/*/SKILL.md and .claude/commands/*.md actually exists.
+.claude/skills/*/SKILL.md, docs/dev/*.md, .agent/skills/*/SKILL.md and .claude/commands/*.md actually exists.
 AGENTS.md is a pointer to CLAUDE.md and must hold no module facts.
 
 If all checks pass with no discrepancies, respond with exactly:

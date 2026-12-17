@@ -2,7 +2,7 @@ You are performing a semantic code review of a pull request in the rad-modules O
 repository — a catalog of standalone GCP / multi-cloud Kubernetes reference-architecture
 modules. There is NO shared foundation module: each module under modules/ is independent and
 owns every resource it provisions. The binding conventions live in CLAUDE.md and
-.agent/skills/module-conventions/SKILL.md.
+.claude/skills/module-conventions/SKILL.md.
 
 A deterministic convention check has already run; its output is in /tmp/conventions.txt — read
 that file first with Read, then use Read, Grep, Glob, and Bash (git diff) to inspect the
