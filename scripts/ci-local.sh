@@ -88,6 +88,8 @@ modules() { for d in modules/*/; do d="${d%/}"; echo "${d#modules/}"; done; }
 
 sec_conventions() {
   have python3 || { record conventions SKIP "python3 not found"; return; }
+  python3 scripts/check_conventions_test.py \
+    || { record conventions FAIL "check_conventions_test.py failed"; return; }
   python3 scripts/check_conventions.py --modules-dir modules/ \
     && record conventions PASS "" || record conventions FAIL "FAIL findings (see output)"
 }
