@@ -60,9 +60,11 @@ TF_LOG_PATH=/workspace/tf_cycle_debug.log \
 
 if [ -s /workspace/tf_cycle_debug.log ]; then
     # Uploaded rather than only printed: the useful part is the reference graph,
-    # far larger than a sensible number of inline lines. It lands beside this
-    # deployment's own terraform.tfvars.json — inside a trust boundary that
-    # already holds this deployment's variables — so it adds no new exposure.
+    # far larger than a sensible number of inline lines. It lands in this
+    # deployment's own build-log folder. NOTE: since sensitive variables travel
+    # by reference (resolve_sensitive_refs.sh), the bucket no longer holds their
+    # values; TF_LOG_CORE (provider logging off) records the graph walk, not
+    # variable values, but this upload is the one place that assumption rests.
     DEBUG_URI="gs://${BUCKET_ID}/build-logs/update/${MODULE_NAME}/${DEPLOYMENT_ID}/tf_cycle_debug.log"
     if gsutil -q cp /workspace/tf_cycle_debug.log "$DEBUG_URI" 2>/dev/null; then
         log "   Full graph log: $DEBUG_URI"
