@@ -254,11 +254,13 @@ if [ -f "terraform.tfstate" ]; then
 fi
 
 # Sensitive variables published BY REFERENCE are blank in the tfvars; read
-# them into this local copy. Best effort: a destroy must not fail because the
-# webapp already deleted a secret when it queued the teardown (audit Q-32) --
-# that variable is applied blank, as an empty value.
+# them into this local copy. The webapp keeps the secrets until a destroy
+# SUCCEEDS, so this and any retry normally find them. --best-effort tolerates
+# only a MISSING secret (warned as RAD_SENSITIVE_REFS_MISSING, applied blank),
+# so a deployment can always be torn down; a reference failing the ownership
+# checks still fails the destroy.
 ( cd "$TARGET_DIR" && PROJECT_ID="$PROJECT_ID" DEPLOYMENT_ID="$DEPLOYMENT_ID" FILES_PATH="$FILES_PATH" \
-    bash "$(dirname "${BASH_SOURCE[0]}")/resolve_sensitive_refs.sh" --best-effort ) || true
+    bash "$(dirname "${BASH_SOURCE[0]}")/resolve_sensitive_refs.sh" --best-effort ) || exit 1
 
 log "📋 Workspace contents prepared:"
 ls -la "$TARGET_DIR" || true
