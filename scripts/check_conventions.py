@@ -15,11 +15,14 @@ CLAUDE.md and .agent/skills/module-conventions/SKILL.md:
   7. outputs.tf exports at least deployment_id and project_id
   8. project_id is used (not existing_project_id)
   9. Credential variables (client_secret, aws_secret_key, ...) set sensitive = true
+ 10. No local-exec `command` interpolates ${var.*} (shell injection, #1106): values
+     must reach the script through the provisioner's `environment` map
 
 Findings have two severities:
   FAIL — hard invariants the repo must always satisfy (UIMeta tags, no symlinks,
          sensitive credentials, the google_project_service API invariant,
-         project_id naming). These break the build.
+         project_id naming, no ${var.*} in a local-exec command). These break
+         the build.
   WARN — completeness rules that legitimately vary by module type (attached-cluster
          modules omit enable_services/outputs.tf; migration modules omit
          trusted_users; some versions.tf lack the license header). Reported but
@@ -178,6 +181,18 @@ def check_module(mod_dir: Path) -> List[tuple]:
             if re.search(r"prevent_destroy\s*=\s*true", body):
                 fail(f"{tf.name}: google_project_service must not use lifecycle prevent_destroy = true")
 
+    # Check 10 (FAIL): no ${var.*} interpolated into a local-exec command (#1106).
+    # These scripts run in Cloud Build as the platform identity, so an
+    # interpolated input is shell code. Nested helper modules are included.
+    for tf in sorted(mod_dir.rglob("*.tf")):
+        if ".terraform" in tf.parts:
+            continue
+        for var_name in sorted(set(local_exec_var_interpolations(tf.read_text()))):
+            fail(
+                f"{tf.relative_to(mod_dir)}: local-exec command interpolates var.{var_name}; "
+                "pass it through `environment` and use it as a quoted shell variable"
+            )
+
     # Check 7 (WARN): outputs.tf exports deployment_id and project_id. Attached
     # modules (AKS/EKS) keep outputs in main.tf, so warn rather than fail.
     outputs_tf = mod_dir / "outputs.tf"
@@ -190,6 +205,26 @@ def check_module(mod_dir: Path) -> List[tuple]:
                 warn(f"outputs.tf missing recommended output: {required_output}")
 
     return findings
+
+
+LOCAL_EXEC_RE = re.compile(r'provisioner\s+"local-exec"')
+HEREDOC_CMD_RE = re.compile(r"command\s*=\s*<<-?([A-Za-z_]+)\n(.*?)\n\s*\1\b", re.DOTALL)
+QUOTED_CMD_RE = re.compile(r'command\s*=\s*"((?:[^"\\]|\\.)*)"', re.DOTALL)
+# `$${...}` is HCL's escape for a literal `${` and is safe; only an unescaped
+# `${var.` is template interpolation of a variable into the script text.
+VAR_INTERP_RE = re.compile(r"(?<!\$)\$\{\s*var\.([A-Za-z0-9_]+)")
+
+
+def local_exec_var_interpolations(text: str) -> List[str]:
+    """Return the variable names interpolated into any local-exec `command` in `text`."""
+    found: List[str] = []
+    for m in LOCAL_EXEC_RE.finditer(text):
+        body = _block_body(text, m.end())
+        commands = [h.group(2) for h in HEREDOC_CMD_RE.finditer(body)]
+        commands += [q.group(1) for q in QUOTED_CMD_RE.finditer(body)]
+        for cmd in commands:
+            found.extend(v.group(1) for v in VAR_INTERP_RE.finditer(cmd))
+    return found
 
 
 def is_module_dir(p: Path) -> bool:

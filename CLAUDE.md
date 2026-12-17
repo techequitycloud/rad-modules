@@ -266,10 +266,10 @@ Confirmed against a Qwiklabs project; each one failed an apply before it was fix
 
 ## CI Pipeline (manual-only) and local checks
 
-**All GitHub Actions workflows are manual-only** (owner decision 2026-10-13, after the org hit its Actions spending limit): every one is `workflow_dispatch` only, and none runs on push, PR or a schedule. Nothing gates a merge. Run the same checks locally with **`bash scripts/ci-local.sh`** (`--list` for sections, `--only <section>` repeatable, `--ai` for the two Claude prompts through your local Claude Code login). `scripts/validate_all_modules.sh` is an older sweep superseded by `ci-local.sh`. Start a workflow by hand with "Run workflow" / `gh workflow run <file>` only when the owner asks.
+**All GitHub Actions workflows are manual-only** (owner decision 2026-10-13, after the org hit its Actions spending limit): every one is `workflow_dispatch` only, and none runs on push, PR or a schedule. No GitHub workflow gates a merge. One check does run on every PR: the Cloud Build trigger **`rad-modules-pr-check`** (defined in rad-automation's `rad-ui/automation/terraform/infrastructure/pr_checks.tf`) runs `check_step_arg_limits.py` and `bash -n` on every `rad-ui/automation/scripts/*.sh`. Wait for it to pass before merging. Run the same checks locally with **`bash scripts/ci-local.sh`** (`--list` for sections, `--only <section>` repeatable, `--ai` for the two Claude prompts through your local Claude Code login). `scripts/validate_all_modules.sh` is an older sweep superseded by `ci-local.sh`. Start a workflow by hand with "Run workflow" / `gh workflow run <file>` only when the owner asks.
 
 What to run for what you changed (cheap sections first):
-- docs, CLAUDE.md, skills, commands: `--only conventions --only docs-published` (`docs-published` needs network; it checks docs.radmodules.dev).
+- docs, CLAUDE.md, skills, commands: `--only conventions --only docs-published` (`conventions` also runs `scripts/check_conventions_test.py`; check 10 fails any `${var.*}` in a local-exec `command`) (`docs-published` needs network; it checks docs.radmodules.dev).
 - anything under `rad-ui/automation/`: `--only cloudbuild-args --only pipeline-scripts` (step-arg limits, then `bash -n` and every `scripts/*_test.sh`).
 - a module: `--only tf-fmt --only tf-validate --only tflint --only tf-test` (heavy: every module; on a shared machine run the module-directory commands above for just the one you touched).
 
@@ -500,7 +500,7 @@ hit.
 - PostToolUse `Edit|Write` → `.claude/hooks/fmt_tf.py`: runs `fmt` on the edited `.tf` file.
 - Stop → `.claude/hooks/check_conventions_hook.py`: runs `check_conventions.py` on modules with uncommitted `.tf` changes and blocks on a `FAIL` there.
 
-The hook commands are relative paths, so they resolve against the shell's current directory: after a bare `cd modules/X`, the next `Edit` fails with `can't open file '.../modules/X/.claude/hooks/scan_secrets.py'`. `cd` back to the repo root, or use a subshell (`(cd modules/X && tofu validate)`).
+The hook commands use `"$CLAUDE_PROJECT_DIR/.claude/hooks/..."`, so they work from any directory, including after a `cd modules/X`. Keep new hooks in that form.
 
 ## How work is done
 

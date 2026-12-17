@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 .claude/hooks/fmt_tf.py",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/fmt_tf.py\"",
             "statusMessage": "Formatting Terraform..."
           }
         ]
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 .claude/hooks/scan_secrets.py",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/scan_secrets.py\"",
             "statusMessage": "Scanning for hardcoded credentials..."
           }
         ]
@@ -29,7 +29,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 .claude/hooks/check_conventions_hook.py",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/check_conventions_hook.py\"",
             "statusMessage": "Checking module conventions..."
           }
         ]
