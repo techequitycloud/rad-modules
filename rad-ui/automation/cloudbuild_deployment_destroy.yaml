@@ -187,7 +187,7 @@ steps:
         # ONE attempt. Do not raise this to "wait out" a blocked destroy.
         #
         # Direct VPC Egress reserves a serverless-ipv4-* internal address per
-        # Cloud Run revision, and GCP releases them 20-30 MINUTES after the
+        # Cloud Run revision, and GCP releases them 20-30 MIN (or 1h+) after the
         # owning service is deleted. A previous 6-attempt budget tried to
         # outlast that window and could not: one real destroy burned 39m3s of
         # build time and still failed. Build minutes are billed; an operator
@@ -286,8 +286,8 @@ steps:
                 log "💥 Destroy failed — not retrying (max_attempts=$$max_attempts)"
                 if grep -qiE 'resourceInUseByAnotherResource|is already being used by|serverless-ipv4' "$$attempt_log" 2>/dev/null; then
                     log "   Cause: GCP has not yet released resources this destroy needs."
-                    log "   serverless-ipv4-* addresses are freed 20-30 min AFTER the Cloud Run"
-                    log "   services using them are deleted. Wait for that, then delete again."
+                    log "   serverless-ipv4-* addresses are usually freed 20-30 min, sometimes more"
+                    log "   than an hour, AFTER their Cloud Run services are deleted. Delete again then."
                 fi
                 # Should now be unreachable — the pre-destroy refresh above drops
                 # anything the provider reports as already gone. If it still

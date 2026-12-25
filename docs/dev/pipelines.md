@@ -140,8 +140,8 @@ Terraform and run the GCS cleanup, 1+ → refuse and name the orphaning risk.
 
 **Destroy runs ONE attempt by default (`DESTROY_MAX_ATTEMPTS`, default 1) — do not
 raise it to wait out a blocked destroy.** GCP frees Direct VPC Egress's
-`serverless-ipv4-*` addresses 20–30 minutes after the owning Cloud Run services are
-deleted, and a previous 6-attempt/300s-backoff budget sized to outlast that window
+`serverless-ipv4-*` addresses usually 20–30 minutes, sometimes more than an hour, after
+the owning Cloud Run services are deleted, and a previous 6-attempt/300s-backoff budget sized to outlast that window
 could not: one real destroy burned 39m3s of billed build time and still failed. Build
 minutes cost money; an operator re-running the delete once the addresses have drained
 does not. On that error signature the failure now names the cause and the wait.
