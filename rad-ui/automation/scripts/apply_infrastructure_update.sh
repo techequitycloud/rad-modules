@@ -26,6 +26,10 @@ log() {
 # this script: /pipeline in the build, the repo checkout under test.
 # shellcheck source=rollout_timeout_policy.sh
 . "$(dirname "${BASH_SOURCE[0]}")/rollout_timeout_policy.sh"
+
+# Starts a stopped site again when the update fails.
+# shellcheck source=restart_stopped_services.sh
+. "$(dirname "${BASH_SOURCE[0]}")/restart_stopped_services.sh"
 # Which failed applies are transient enough to earn ONE retry.
 # shellcheck source=apply_retry_policy.sh
 . "$(dirname "${BASH_SOURCE[0]}")/apply_retry_policy.sh"
@@ -64,7 +68,13 @@ persist_state_to_gcs() {
         rm -f "/tmp/${MODULE_NAME}-state.tar.gz"
     fi
 }
-trap persist_state_to_gcs EXIT
+on_exit() {
+    local code=$?
+    [ $code -eq 0 ] || restart_stopped_services
+    persist_state_to_gcs
+    exit $code
+}
+trap on_exit EXIT
 
 # ── Self-heal orphaned creates ────────────────────────────────────────
 # terraform-provider-google's Create() for several resource types (Cloud
