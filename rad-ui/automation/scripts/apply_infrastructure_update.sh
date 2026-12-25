@@ -26,6 +26,10 @@ log() {
 # this script: /pipeline in the build, the repo checkout under test.
 # shellcheck source=rollout_timeout_policy.sh
 . "$(dirname "${BASH_SOURCE[0]}")/rollout_timeout_policy.sh"
+
+# Starts a stopped site again when the update fails.
+# shellcheck source=restart_stopped_services.sh
+. "$(dirname "${BASH_SOURCE[0]}")/restart_stopped_services.sh"
 # Which failed applies are transient enough to earn ONE retry.
 # shellcheck source=apply_retry_policy.sh
 . "$(dirname "${BASH_SOURCE[0]}")/apply_retry_policy.sh"
@@ -35,6 +39,7 @@ log() {
 # apply, so it gets a new token here, and Step 4's confirming plan reuses the
 # last one from the file -- which is what lets that plan come back empty.
 next_run_token() {
+    remember_serving_revisions
     RAD_RUN_TOKEN="$(cat /workspace/.rad_run_token 2>/dev/null || echo run)-$1"
     export RAD_RUN_TOKEN
     echo "$RAD_RUN_TOKEN" > /workspace/.rad_run_token
@@ -64,7 +69,14 @@ persist_state_to_gcs() {
         rm -f "/tmp/${MODULE_NAME}-state.tar.gz"
     fi
 }
-trap persist_state_to_gcs EXIT
+on_exit() {
+    local code=$?
+    # The state first: starting a site can take minutes, and the build can end meanwhile.
+    persist_state_to_gcs
+    [ $code -eq 0 ] || restart_stopped_services
+    exit $code
+}
+trap on_exit EXIT
 
 # ── Self-heal orphaned creates ────────────────────────────────────────
 # terraform-provider-google's Create() for several resource types (Cloud
