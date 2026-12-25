@@ -39,6 +39,7 @@ log() {
 # apply, so it gets a new token here, and Step 4's confirming plan reuses the
 # last one from the file -- which is what lets that plan come back empty.
 next_run_token() {
+    remember_serving_revisions
     RAD_RUN_TOKEN="$(cat /workspace/.rad_run_token 2>/dev/null || echo run)-$1"
     export RAD_RUN_TOKEN
     echo "$RAD_RUN_TOKEN" > /workspace/.rad_run_token
@@ -70,8 +71,9 @@ persist_state_to_gcs() {
 }
 on_exit() {
     local code=$?
-    [ $code -eq 0 ] || restart_stopped_services
+    # The state first: starting a site can take minutes, and the build can end meanwhile.
     persist_state_to_gcs
+    [ $code -eq 0 ] || restart_stopped_services
     exit $code
 }
 trap on_exit EXIT
